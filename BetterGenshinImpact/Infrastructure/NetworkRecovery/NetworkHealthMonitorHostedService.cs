@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
 using Microsoft.Extensions.Hosting;
@@ -21,8 +22,18 @@ public sealed class NetworkHealthMonitorHostedService(
         {
             if (TaskControl.TaskSemaphore.CurrentCount == 0 || recoverySession.CurrentTask is not null)
             {
-                networkHealthMonitor.RequestCheck(stoppingToken);
+                // 使用任务取消令牌：任务被取消时恢复流程必须一起停止，避免继续操作游戏界面。
+                if (GetTaskCancellationToken() is { } cancellationToken)
+                {
+                    networkHealthMonitor.RequestCheck(cancellationToken);
+                }
             }
         }
+    }
+
+    /// <summary>任务取消令牌。Clear() 并发释放 CTS 时返回空，调用方跳过本次探测。</summary>
+    private static CancellationToken? GetTaskCancellationToken()
+    {
+        return CancellationContext.Instance.TryGetToken(out var token) ? token : null;
     }
 }
