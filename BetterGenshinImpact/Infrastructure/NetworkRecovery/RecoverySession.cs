@@ -6,9 +6,10 @@ namespace BetterGenshinImpact.Infrastructure.NetworkRecovery;
 public sealed class RecoverySession : IRecoverySession
 {
     private readonly object _sync = new();
-    private readonly AsyncLocal<bool> _recoveryExecution = new();
+    private readonly AsyncLocal<long> _recoveryExecutionGeneration = new();
     private TaskExecutionContext? _currentTask;
     private bool _isRecovering;
+    private long _generation;
 
     public TaskExecutionContext? CurrentTask
     {
@@ -32,7 +33,7 @@ public sealed class RecoverySession : IRecoverySession
         }
     }
 
-    public bool IsCurrentRecoveryExecution => _recoveryExecution.Value;
+    public bool IsCurrentRecoveryExecution => _recoveryExecutionGeneration.Value != 0;
 
     public void BeginTask(TaskExecutionContext context)
     {
@@ -63,37 +64,46 @@ public sealed class RecoverySession : IRecoverySession
             }
 
             _isRecovering = true;
-            _recoveryExecution.Value = true;
-            return new RecoveryLease(this);
+            _generation++;
+            _recoveryExecutionGeneration.Value = _generation;
+            return new RecoveryLease(this, _generation);
         }
     }
 
     public void Clear()
     {
-        _recoveryExecution.Value = false;
+        _recoveryExecutionGeneration.Value = 0;
         lock (_sync)
         {
             _currentTask = null;
+            _generation++;
             _isRecovering = false;
         }
     }
 
-    private void EndRecovery()
+    private void EndRecovery(long generation)
     {
-        _recoveryExecution.Value = false;
+        if (_recoveryExecutionGeneration.Value == generation)
+        {
+            _recoveryExecutionGeneration.Value = 0;
+        }
+
         lock (_sync)
         {
-            _isRecovering = false;
+            if (generation == _generation)
+            {
+                _isRecovering = false;
+            }
         }
     }
 
-    private sealed class RecoveryLease(RecoverySession owner) : IDisposable
+    private sealed class RecoveryLease(RecoverySession owner, long generation) : IDisposable
     {
         private RecoverySession? _owner = owner;
 
         public void Dispose()
         {
-            Interlocked.Exchange(ref _owner, null)?.EndRecovery();
+            Interlocked.Exchange(ref _owner, null)?.EndRecovery(generation);
         }
     }
 }

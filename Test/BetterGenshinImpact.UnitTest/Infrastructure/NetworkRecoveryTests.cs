@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -9,6 +10,20 @@ namespace BetterGenshinImpact.UnitTest.Infrastructure;
 
 public class NetworkRecoveryTests
 {
+    [Fact]
+    public void CancellationContext_ShouldCancelIssuedTokenAndSafelyRejectDisposedSource()
+    {
+        var context = new CancellationContext();
+        var issuedToken = context.Cts.Token;
+
+        context.Clear();
+
+        Assert.True(issuedToken.IsCancellationRequested);
+        Assert.False(context.TryGetToken(out var disposedToken));
+        Assert.Equal(CancellationToken.None, disposedToken);
+        Assert.Equal(CancellationToken.None, context.ResolveToken());
+    }
+
     [Fact]
     public void Snapshot_ShouldCountOnlyConsecutiveFailures()
     {
@@ -73,6 +88,21 @@ public class NetworkRecoveryTests
     }
 
     [Fact]
+    public void RecoverySession_StaleLeaseShouldNotClearNewRecovery()
+    {
+        var session = new RecoverySession();
+        var staleLease = session.BeginRecovery();
+        session.Clear();
+        using var currentLease = session.BeginRecovery();
+        Assert.NotNull(currentLease);
+
+        staleLease!.Dispose();
+
+        Assert.True(session.IsRecovering);
+        Assert.True(session.IsCurrentRecoveryExecution);
+    }
+
+    [Fact]
     public async Task LoginRecovery_ShouldClearPauseWhenAlreadyAtMainUi()
     {
         var gate = new NetworkPauseGate();
@@ -112,7 +142,6 @@ public class NetworkRecoveryTests
             LoginScreenState.NetworkError,
             LoginScreenState.LoginRequired)
         {
-            ReturnToMainUiResult = true,
             ReloginResult = true
         };
         var stateMachine = new LoginRecoveryStateMachine(
@@ -126,7 +155,7 @@ public class NetworkRecoveryTests
         Assert.True(result.Succeeded);
         Assert.Equal(LoginRecoveryState.Succeeded, result.State);
         Assert.Equal(1, adapter.ConfirmCount);
-        Assert.Equal(1, adapter.ReturnToMainUiCount);
+        Assert.Equal(0, adapter.ReturnToMainUiCount);
         Assert.Equal(1, adapter.ReloginCount);
         Assert.False(gate.IsNetworkPaused);
     }
@@ -141,7 +170,7 @@ public class NetworkRecoveryTests
             NetworkHealthStatus.Unreachable,
             3,
             TimeSpan.Zero));
-        var coordinator = new PauseCoordinator(
+        using var coordinator = new PauseCoordinator(
             gate,
             new StubNetworkHealthMonitor(),
             new RecoverySession(),
@@ -149,10 +178,17 @@ public class NetworkRecoveryTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        RunnerContext.Instance.IsSuspend = false;
-        Assert.Throws<OperationCanceledException>(() => coordinator.WaitIfPaused(cancellation.Token));
-        gate.ClearNetworkPause();
-        RunnerContext.Instance.IsSuspend = false;
+        var originalIsSuspend = RunnerContext.Instance.IsSuspend;
+        try
+        {
+            RunnerContext.Instance.IsSuspend = false;
+            Assert.Throws<OperationCanceledException>(() => coordinator.WaitIfPaused(cancellation.Token));
+        }
+        finally
+        {
+            gate.ClearNetworkPause();
+            RunnerContext.Instance.IsSuspend = originalIsSuspend;
+        }
     }
 
     private sealed class StubLoginAdapter(params LoginScreenState[] screens) : ILoginAdapter

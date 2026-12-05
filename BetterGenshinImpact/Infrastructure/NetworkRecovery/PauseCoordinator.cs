@@ -7,16 +7,20 @@ using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoPathing.Suspend;
 using BetterGenshinImpact.GameTask.Common;
 using Microsoft.Extensions.Logging;
+using Timer = System.Timers.Timer;
 
 namespace BetterGenshinImpact.Infrastructure.NetworkRecovery;
 
-public sealed class PauseCoordinator : IPauseCoordinator
+public sealed class PauseCoordinator : IPauseCoordinator, IDisposable
 {
     private readonly INetworkPauseGate _networkPauseGate;
     private readonly INetworkHealthMonitor _networkHealthMonitor;
     private readonly IRecoverySession _recoverySession;
     private readonly ILogger<PauseCoordinator> _logger;
-    private int _pauseSideEffectsApplied;
+    private readonly object _pauseSync = new();
+    private readonly Timer _sideEffectWatchdog;
+    private bool _pauseSideEffectsApplied;
+    private int _pauseWaiters;
 
     public PauseCoordinator(
         INetworkPauseGate networkPauseGate,
@@ -28,11 +32,28 @@ public sealed class PauseCoordinator : IPauseCoordinator
         _networkHealthMonitor = networkHealthMonitor;
         _recoverySession = recoverySession;
         _logger = logger;
+
+        // 等待者可能先被取消；暂停解除后用独立看门狗归还共享副作用。
+        _sideEffectWatchdog = new Timer { AutoReset = true, Interval = 1000 };
+        _sideEffectWatchdog.Elapsed += (_, _) => ReleaseSideEffectsWhenPauseCleared();
+        _sideEffectWatchdog.Start();
+    }
+
+    public void Dispose()
+    {
+        _sideEffectWatchdog.Stop();
+        _sideEffectWatchdog.Dispose();
     }
 
     public bool IsPaused => RunnerContext.Instance.IsSuspend ||
                             (_networkPauseGate.IsNetworkPaused &&
                              !_recoverySession.IsCurrentRecoveryExecution);
+
+    /// <summary>
+    /// 暂停来源是否仍生效。归还共享副作用不能使用 IsPaused 判断，
+    /// 因为恢复流程自身在暂停期间会被豁免。
+    /// </summary>
+    private bool IsPauseSourceActive => RunnerContext.Instance.IsSuspend || _networkPauseGate.IsNetworkPaused;
 
     public void ToggleManualPause()
     {
@@ -41,10 +62,18 @@ public sealed class PauseCoordinator : IPauseCoordinator
 
     public void WaitIfPaused(CancellationToken cancellationToken = default)
     {
-        var wasPaused = IsPaused;
-        var effectiveCancellationToken = cancellationToken.CanBeCanceled
-            ? cancellationToken
-            : CancellationContext.Instance.Cts.Token;
+        var effectiveCancellationToken = CancellationContext.Instance.ResolveToken(cancellationToken);
+
+        if (IsPaused)
+        {
+            // 长按操作可能停在 KeyDown 与 KeyUp 之间，各等待方先释放自己的残留输入。
+            InputHub.ReleaseAll();
+        }
+
+        lock (_pauseSync)
+        {
+            _pauseWaiters++;
+        }
 
         try
         {
@@ -64,37 +93,45 @@ public sealed class PauseCoordinator : IPauseCoordinator
         }
         finally
         {
-            if (wasPaused)
+            lock (_pauseSync)
             {
-                ReleasePauseSideEffects();
+                if (--_pauseWaiters == 0 && !IsPauseSourceActive)
+                {
+                    ReleasePauseSideEffects();
+                }
             }
         }
     }
 
     private void ApplyPauseSideEffects()
     {
-        if (Interlocked.Exchange(ref _pauseSideEffectsApplied, 1) != 0)
+        lock (_pauseSync)
         {
-            return;
-        }
+            if (_pauseSideEffectsApplied)
+            {
+                return;
+            }
 
-        InputHub.ReleaseAll();
-        RunnerContext.Instance.StopAutoPick();
-        foreach (var suspendable in RunnerContext.Instance.SuspendableDictionary.Values.ToArray())
-        {
-            suspendable.Suspend();
-        }
+            _pauseSideEffectsApplied = true;
+            InputHub.ReleaseAll();
+            RunnerContext.Instance.StopAutoPick();
+            foreach (var suspendable in RunnerContext.Instance.SuspendableDictionary.Values.ToArray())
+            {
+                suspendable.Suspend();
+            }
 
-        _logger.LogWarning(RunnerContext.Instance.IsSuspend ? "快捷键触发暂停，等待解除" : "网络探测失败，任务暂停等待恢复");
+            _logger.LogWarning(RunnerContext.Instance.IsSuspend ? "快捷键触发暂停，等待解除" : "网络探测失败，任务暂停等待恢复");
+        }
     }
 
     private void ReleasePauseSideEffects()
     {
-        if (Interlocked.Exchange(ref _pauseSideEffectsApplied, 0) == 0)
+        if (!_pauseSideEffectsApplied)
         {
             return;
         }
 
+        _pauseSideEffectsApplied = false;
         RunnerContext.Instance.ResumeAutoPick();
         foreach (var suspendable in RunnerContext.Instance.SuspendableDictionary.Values.ToArray())
         {
@@ -102,5 +139,24 @@ public sealed class PauseCoordinator : IPauseCoordinator
         }
 
         _logger.LogWarning("任务暂停已解除，继续当前任务上下文");
+    }
+
+    private void ReleaseSideEffectsWhenPauseCleared()
+    {
+        try
+        {
+            lock (_pauseSync)
+            {
+                if (!IsPauseSourceActive && _pauseWaiters == 0)
+                {
+                    ReleasePauseSideEffects();
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            // Timer 回调抛出未处理异常会终止进程。
+            _logger.LogError(e, "归还暂停副作用失败");
+        }
     }
 }
