@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.Core.Script;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Fischless.GameCapture;
@@ -182,12 +183,21 @@ public class TaskControl
     /// <param name="releaseLeftMouseBefore">是否在按下元素战技前先松开鼠标左键，避免输入冲突，默认 true</param>
     /// <param name="releaseLeftMouseDelayMs">松开鼠标左键后的缓冲时间（毫秒），默认 10ms</param>
     /// <param name="postKeyUpDelayMs">元素战技释放后的缓冲时间（毫秒），默认 50ms</param>
-    public static async Task SimulateHoldElementalSkillAsync(
+    public static Task SimulateHoldElementalSkillAsync(
         int holdMs,
         CancellationToken ct,
         bool releaseLeftMouseBefore = true,
         int releaseLeftMouseDelayMs = 10,
         int postKeyUpDelayMs = 50)
+        => SimulateHoldElementalSkillAsync(holdMs, ct, releaseLeftMouseBefore, releaseLeftMouseDelayMs, postKeyUpDelayMs, null);
+
+    internal static async Task<ESkillCdTracker.Attempt> SimulateHoldElementalSkillAsync(string avatarName, int holdMs, CancellationToken ct)
+    {
+        return (await SimulateHoldElementalSkillAsync(holdMs, ct, true, 10, 50, avatarName))!;
+    }
+
+    private static async Task<ESkillCdTracker.Attempt?> SimulateHoldElementalSkillAsync(int holdMs, CancellationToken ct,
+        bool releaseLeftMouseBefore, int releaseLeftMouseDelayMs, int postKeyUpDelayMs, string? avatarName)
     {
         if (releaseLeftMouseBefore)
         {
@@ -195,8 +205,10 @@ public class TaskControl
             await Delay(releaseLeftMouseDelayMs, ct);
         }
 
+        var attempt = avatarName == null ? null : ESkillCdTracker.BeginAttempt(avatarName);
         await SimulateHoldActionAsync(GIActions.ElementalSkill, holdMs, ct);   
         await Delay(postKeyUpDelayMs, ct);
+        return attempt;
     }
 
     /// <summary>

@@ -203,12 +203,12 @@ public static class AvatarSpecialAction
         switch (action)
         {
             case "UseSkill":
-                return ExecuteUseSkillSpecialized(avatar, character);
+                return ExecuteUseSkillSpecialized(avatar, character, (ActionArgs)args);
             case "Charge":
                 return ExecuteChargeSpecialized(avatar, character, ((ActionArgs)args).Ms);
             case "A":
                 // 阿蕾奇诺普攻特化触发器：a(时间) 复用普攻特化状态机
-                return ExecuteAttackSpecialized(avatar, character, ((ActionArgs)args).Ms);
+                return ExecuteAttackSpecialized(avatar, character, (ActionArgs)args);
             default:
                 return false;
         }
@@ -217,7 +217,7 @@ public static class AvatarSpecialAction
     /// <summary>
     /// UseSkill 特化分派
     /// </summary>
-    private static bool ExecuteUseSkillSpecialized(Avatar avatar, string character)
+    private static bool ExecuteUseSkillSpecialized(Avatar avatar, string character, ActionArgs args)
     {
         switch (character)
         {
@@ -226,6 +226,7 @@ public static class AvatarSpecialAction
             {
                 using (AvatarRecognition.BeginExclusiveOperation())
                 {
+                    args.BeginSkillAttempt(avatar);
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                     Sleep(300, avatar.Ct);
                     for (int j = 0; j < 10; j++)
@@ -242,6 +243,7 @@ public static class AvatarSpecialAction
             // 坎蒂丝长按 E：固定等待 3 秒
             case "坎蒂丝":
             {
+                args.BeginSkillAttempt(avatar);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                 Thread.Sleep(3000);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
@@ -274,6 +276,7 @@ public static class AvatarSpecialAction
                     else
                     {
                         // E 可用：点按 E，等待 400ms，按住左键（骑乘索敌射击）后进入第二步
+                        args.BeginSkillAttempt(avatar);
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                         Sleep(400, avatar.Ct);
                         InputHub.Foreground.Mouse.LeftButtonDown();
@@ -432,13 +435,14 @@ public static class AvatarSpecialAction
                     {
                         InputHub.Foreground.Mouse.LeftButtonUp();
                         Sleep(500, avatar.Ct);
+                        var landing = args.BeginSkillAttempt(avatar);
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                         try
                         {
                             var landStartTime = DateTime.UtcNow;
                             while (!avatar.Ct.IsCancellationRequested && (DateTime.UtcNow - landStartTime).TotalSeconds < 3)
                             {
-                                if (ReadEskillCdForChasca() > 0)
+                                if (ESkillCdTracker.ObserveSeconds(landing, DateTime.UtcNow, () => ReadEskillCdForChasca()) > 0)
                                 {
                                     break;
                                 }
@@ -945,7 +949,7 @@ public static class AvatarSpecialAction
             }
             // 梦见月瑞希：长按 E 期间低头前进并按红箭头方向索敌
             case "梦见月瑞希":
-                return ExecuteMizukiUseSkillSpecialized(avatar);
+                return ExecuteMizukiUseSkillSpecialized(avatar, args);
             default:
                 return false;
         }
@@ -954,7 +958,7 @@ public static class AvatarSpecialAction
     /// <summary>
     /// 梦见月瑞希长按 E 特化：启动后低头前进，使用红箭头反馈进行索敌。
     /// </summary>
-    private static bool ExecuteMizukiUseSkillSpecialized(Avatar avatar)
+    private static bool ExecuteMizukiUseSkillSpecialized(Avatar avatar, ActionArgs args)
     {
         const int maxDurationMs = 10_000;
         // 梦见月特化每帧修正当前角度差的 50%。
@@ -973,15 +977,22 @@ public static class AvatarSpecialAction
 
             try
             {
-                // 启动前先执行一次 OCR，并将本次特化的 E CD 按固定 15 秒登记。
-                InitializeMizukiESkillCd(avatar);
+                // 启动前的读数属于上一次施放；新输入不能以它确认成功。
+                var previousCd = ReadMizukiInitialCd(avatar);
 
                 // 梦见月特化启动：先大幅低头，再无条件点按一次 E，避免 E 的启动动画吞掉低头输入。
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
                 Logger.LogInformation("梦见月瑞希特化：已发送初始低头输入，幅度 {Pixels}",
                     (int)(MizukiLookDownPixels * dpi));
                 Sleep(50, avatar.Ct);
+                var start = args.BeginSkillAttempt(avatar);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+                if (avatar.ManualSkillCd > 0 || previousCd <= 0)
+                {
+                    var estimate = avatar.ManualSkillCd > 0 ? avatar.ManualSkillCd : 15;
+                    ESkillCdTracker.RecordEstimate(start, estimate);
+                    Logger.LogInformation("{Name} 特化启动估算 E 技能 CD:{Cd} 秒", avatar.Name, estimate);
+                }
                 Sleep(50, avatar.Ct);
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 wDown = true;
@@ -1182,6 +1193,7 @@ public static class AvatarSpecialAction
                             break;
                         }
 
+                        args.BeginSkillAttempt(avatar);
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                         Sleep(MizukiFrameIntervalMs);
                     }
@@ -1195,7 +1207,8 @@ public static class AvatarSpecialAction
                 InputHub.Foreground.Mouse.MiddleButtonClick();
 
                 // 点按 E 结束技能后，重新检测一次梦见月瑞希的 E CD。
-                RecordMizukiESkillCd(avatar);
+                if (args.SkillAttempt is { } attempt)
+                    RecordMizukiESkillCd(avatar, attempt);
             }
         }
 
@@ -1203,15 +1216,14 @@ public static class AvatarSpecialAction
     }
 
     /// <summary>
-    /// 启动前执行一次 OCR，并将梦见月瑞希的 E CD 固定登记为 15 秒。
+    /// 启动前读取当前画面，保留已有实测；手动 CD 在实际按键时登记。
     /// </summary>
-    private static void InitializeMizukiESkillCd(Avatar mizuki)
+    private static double ReadMizukiInitialCd(Avatar mizuki)
     {
-        var ocrCd = 0d;
+        if (mizuki.ManualSkillCd > 0) return 0;
         try
         {
-            using var region = CaptureToRectArea();
-            ocrCd = mizuki.AfterUseSkill(region);
+            return mizuki.AfterUseSkill(ESkillCdTracker.Current(mizuki.Name), reuse: false);
         }
         catch (OperationCanceledException)
         {
@@ -1222,29 +1234,26 @@ public static class AvatarSpecialAction
             Logger.LogWarning(ex, "梦见月瑞希特化启动：初始 E 技能 CD OCR 失败");
         }
 
-        var recordedCd = ESkillCdTracker.Record(mizuki.Name, ocrCd > 0 ? ocrCd : 15);
-        Logger.LogInformation("{Name} 特化启动记录 E 技能 CD:{Cd} 秒{Source}", mizuki.Name,
-            Math.Round(recordedCd, 2), ocrCd > 0 ? "（OCR）" : "（15 秒兜底）");
+        return 0;
     }
 
     /// <summary>
     /// 退出时执行一次 OCR；只有得到有效 CD 才更新记录，避免无效 OCR 覆盖已有值。
     /// </summary>
-    private static void RecordMizukiESkillCd(Avatar mizuki)
+    private static void RecordMizukiESkillCd(Avatar mizuki, ESkillCdTracker.Attempt attempt)
     {
         try
         {
-            using var region = CaptureToRectArea();
-            var cd = mizuki.AfterUseSkill(region);
+            var cd = mizuki.AfterUseSkill(attempt);
             if (cd <= 0)
             {
                 Logger.LogDebug("梦见月瑞希特化退出：E 技能 CD OCR 无有效结果，不更新记录");
                 return;
             }
 
-            var recordedCd = ESkillCdTracker.Record(mizuki.Name, cd);
-            Logger.LogInformation("{Name} 特化退出更新 E 技能 CD:{Cd} 秒", mizuki.Name,
-                Math.Round(recordedCd, 2));
+            if (mizuki.ManualSkillCd > 0)
+                ESkillCdTracker.RecordEstimate(attempt, cd);
+            Logger.LogInformation("{Name} 特化退出更新 E 技能 CD:{Cd} 秒", mizuki.Name, Math.Round(cd, 2));
         }
         catch (OperationCanceledException)
         {
@@ -1420,7 +1429,7 @@ public static class AvatarSpecialAction
     /// <summary>
     /// Attack 普攻特化分派
     /// </summary>
-    private static bool ExecuteAttackSpecialized(Avatar avatar, string character, int ms)
+    private static bool ExecuteAttackSpecialized(Avatar avatar, string character, ActionArgs args)
     {
         switch (character)
         {
@@ -1588,7 +1597,7 @@ public static class AvatarSpecialAction
                     }
 
 
-                    while ((DateTime.UtcNow - startTime).TotalMilliseconds < ms)
+                    while ((DateTime.UtcNow - startTime).TotalMilliseconds < args.Ms)
                     {
                         if (avatar.Ct is { IsCancellationRequested: true })
                         {
@@ -1695,6 +1704,7 @@ public static class AvatarSpecialAction
                             {
                                 for (int tap = 0; tap < 3; tap++)
                                 {
+                                    args.BeginSkillAttempt(avatar);
                                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                                     Sleep(50, avatar.Ct); // 间隔 50ms 连点
                                 }
@@ -1702,8 +1712,11 @@ public static class AvatarSpecialAction
                                 {
                                     // 第一轮连点后：等待 100ms，截图 OCR 识别 E 冷却确认是否释放成功
                                     Sleep(100, avatar.Ct);
-                                    using var eCheckCapture = CaptureToRectArea();
-                                    var eCheckCd = ReadArlecchinoEskillCd(eCheckCapture);
+                                    var eCheckCd = ESkillCdTracker.ObserveSeconds(args.SkillAttempt!, DateTime.UtcNow, () =>
+                                    {
+                                        using var eCheckCapture = CaptureToRectArea();
+                                        return ReadArlecchinoEskillCd(eCheckCapture);
+                                    });
                                     if (eCheckCd > 0)
                                     {
                                         break; // 已进入冷却，E 释放成功，不再重试
@@ -1793,7 +1806,7 @@ public static class AvatarSpecialAction
                             var seq = attackLoopSequences[loopRound % attackLoopSequences.Count];
                             foreach (var cmd in seq)
                             {
-                                cmd.Execute(avatar);
+                                args.SkillAttempt = cmd.ExecuteWithSkillAttempt(avatar) ?? args.SkillAttempt;
                             }
                         }
                         else
@@ -2351,4 +2364,11 @@ public static class AvatarSpecialAction
 /// </summary>
 /// <param name="Hold">UseSkill 是否长按</param>
 /// <param name="Ms">Charge 持续时间（毫秒）</param>
-public sealed record ActionArgs(bool Hold = false, int Ms = 0);
+public sealed record ActionArgs(bool Hold = false, int Ms = 0)
+{
+    // 本次特化调用中最后一个实际发出的 E。普通攻击或已经在飞行的特化可以始终没有 E 输入。
+    internal ESkillCdTracker.Attempt? SkillAttempt { get; set; }
+
+    internal ESkillCdTracker.Attempt BeginSkillAttempt(Avatar avatar) =>
+        SkillAttempt = ESkillCdTracker.BeginAttempt(avatar.Name);
+}
