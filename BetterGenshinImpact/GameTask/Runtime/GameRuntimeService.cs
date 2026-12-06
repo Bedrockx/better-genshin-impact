@@ -168,6 +168,7 @@ public sealed class GameRuntimeService
         }
 
         Current = null;
+        runtime.CancelOperations();
         CancellationContext.Instance.Cancel(); // 取消独立任务的运行
         _dispatcher.Stop();
         ReleaseInputBeforeDetach();
@@ -257,6 +258,7 @@ public sealed class GameRuntimeService
         }
         catch
         {
+            runtime.CancelOperations();
             _dispatcher.Stop();
             if (inputAttached)
             {

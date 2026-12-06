@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Infrastructure.NetworkRecovery;
@@ -31,7 +32,7 @@ public sealed class LoginRecoveryStateMachine : ILoginRecoveryStateMachine
 
     public async Task<LoginRecoveryResult> RecoverAsync(CancellationToken cancellationToken)
     {
-        using var lease = _recoverySession.BeginRecovery();
+        using var lease = _recoverySession.BeginRecovery(cancellationToken);
         if (lease is null)
         {
             return new LoginRecoveryResult(false, LoginRecoveryState.Idle, "恢复流程已在运行");
@@ -39,6 +40,7 @@ public sealed class LoginRecoveryStateMachine : ILoginRecoveryStateMachine
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var adapter = _adapters.FirstOrDefault(item => item.CanHandle());
             if (adapter is null)
             {
@@ -47,6 +49,7 @@ public sealed class LoginRecoveryStateMachine : ILoginRecoveryStateMachine
 
             SetState(LoginRecoveryState.Detecting);
             var screen = await adapter.DetectAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (screen == LoginScreenState.NetworkError)
             {
                 SetState(LoginRecoveryState.ConfirmingNetworkError);
@@ -57,19 +60,23 @@ public sealed class LoginRecoveryStateMachine : ILoginRecoveryStateMachine
                 }
 
                 screen = await adapter.DetectAsync(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
-            SetState(LoginRecoveryState.ReturningToMainUi);
-            // 已确认停在登录界面时不必先回主界面：返回主界面只发 ESC/退出门，在登录界面上必然失败。
-            var atMainUi = screen == LoginScreenState.MainUi ||
-                           (screen != LoginScreenState.LoginRequired &&
-                            await adapter.ReturnToMainUiAsync(cancellationToken));
-            if (!atMainUi || screen == LoginScreenState.LoginRequired)
+            var atMainUi = screen == LoginScreenState.MainUi;
+            if (!atMainUi && screen != LoginScreenState.LoginRequired)
             {
+                SetState(LoginRecoveryState.ReturningToMainUi);
+                atMainUi = await adapter.ReturnToMainUiAsync(cancellationToken);
+            }
+            if (!atMainUi)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 SetState(LoginRecoveryState.Relogging);
-                atMainUi = await adapter.ReloginAsync(cancellationToken);
+                atMainUi = await adapter.ReloginAsync(cancellationToken, screen == LoginScreenState.LoginRequired);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (!atMainUi)
             {
                 return Fail("恢复后未检测到游戏主界面");
@@ -81,7 +88,8 @@ public sealed class LoginRecoveryStateMachine : ILoginRecoveryStateMachine
             return new LoginRecoveryResult(true, State, "网络恢复成功");
         }
         // 只有调用方令牌真的取消才算“已取消”；适配器自身的取消或超时归入失败。
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (cancellationToken.IsCancellationRequested &&
+                                  e is OperationCanceledException or NormalEndException)
         {
             SetState(LoginRecoveryState.Cancelled);
             return new LoginRecoveryResult(false, State, "网络恢复已取消");

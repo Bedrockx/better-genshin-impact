@@ -35,7 +35,7 @@ public interface ILoginAdapter
     Task<LoginScreenState> DetectAsync(CancellationToken cancellationToken);
     Task<bool> ConfirmNetworkErrorAsync(CancellationToken cancellationToken);
     Task<bool> ReturnToMainUiAsync(CancellationToken cancellationToken);
-    Task<bool> ReloginAsync(CancellationToken cancellationToken);
+    Task<bool> ReloginAsync(CancellationToken cancellationToken, bool alreadyAtLogin);
 }
 
 public interface ILoginRecoveryStateMachine

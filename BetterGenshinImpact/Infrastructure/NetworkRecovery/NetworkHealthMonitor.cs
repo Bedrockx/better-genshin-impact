@@ -1,183 +1,204 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Infrastructure.NetworkRecovery;
 
 public sealed class NetworkHealthMonitor : INetworkHealthMonitor
 {
-    private const int ProbeIntervalSeconds = 5;
     private const int FailureThreshold = 3;
     private const int ProbeTimeoutMilliseconds = 1500;
-
+    private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(5);
     private readonly INetworkHealthProbe _probe;
     private readonly INetworkPauseGate _pauseGate;
     private readonly ILoginRecoveryStateMachine _recoveryStateMachine;
     private readonly ILogger<NetworkHealthMonitor> _logger;
-    private readonly SemaphoreSlim _checkGate = new(1, 1);
-    private readonly object _stateSync = new();
+    private readonly CancellationToken _applicationStopping;
+    private readonly Func<string?> _getTarget;
+    private readonly object _sync = new();
+    private CancellationToken? _taskToken;
+    private bool _ending;
+    private CancellationTokenSource? _checkSource;
+    private Task _worker = Task.CompletedTask;
+    private Task _cancelCallbacks = Task.CompletedTask;
     private DateTimeOffset _lastCheckAt = DateTimeOffset.MinValue;
-    private int _consecutiveFailures;
     private NetworkHealthSnapshot? _lastSnapshot;
 
-    public NetworkHealthMonitor(
-        INetworkHealthProbe probe,
-        INetworkPauseGate pauseGate,
-        ILoginRecoveryStateMachine recoveryStateMachine,
-        ILogger<NetworkHealthMonitor> logger)
+    public NetworkHealthMonitor(INetworkHealthProbe probe, INetworkPauseGate pauseGate,
+        ILoginRecoveryStateMachine recoveryStateMachine, ILogger<NetworkHealthMonitor> logger,
+        IHostApplicationLifetime lifetime)
+        : this(probe, pauseGate, recoveryStateMachine, logger, lifetime.ApplicationStopping,
+            GetConfiguredTarget) { }
+
+    internal NetworkHealthMonitor(INetworkHealthProbe probe, INetworkPauseGate pauseGate,
+        ILoginRecoveryStateMachine recoveryStateMachine, ILogger<NetworkHealthMonitor> logger,
+        CancellationToken applicationStopping, Func<string?> getTarget)
     {
         _probe = probe;
         _pauseGate = pauseGate;
         _recoveryStateMachine = recoveryStateMachine;
         _logger = logger;
+        _applicationStopping = applicationStopping;
+        _getTarget = getTarget;
+    }
+
+    private static string? GetConfiguredTarget()
+    {
+        var context = TaskContext.Instance();
+        if (!context.IsInitialized) return null;
+        var config = context.Config.OtherConfig;
+        return config.NetworkHealthMonitoringEnabled ? config.NetworkProbeTarget : null;
+    }
+
+    public CancellationToken? ActiveTaskToken
+    {
+        get { lock (_sync) { return _taskToken; } }
     }
 
     public NetworkHealthSnapshot? LastSnapshot
     {
-        get
+        get { lock (_sync) { return _lastSnapshot; } }
+    }
+
+    public void BeginTask(CancellationToken taskToken)
+    {
+        lock (_sync)
         {
-            lock (_stateSync)
-            {
-                return _lastSnapshot;
-            }
+            if (_applicationStopping.IsCancellationRequested || taskToken.IsCancellationRequested) return;
+            if (!taskToken.CanBeCanceled || _taskToken.HasValue)
+                throw new InvalidOperationException("网络监控需要独占任务及其取消令牌");
+            _taskToken = taskToken;
+        }
+    }
+
+    public async Task EndTaskAsync(CancellationToken taskToken)
+    {
+        Task worker;
+        lock (_sync)
+        {
+            if (_taskToken != taskToken) return;
+            _ending = true;
+            CancelCheck();
+            worker = _worker;
+        }
+
+        // 任务交接前等旧恢复退出，包括仍在运行的 OCR 和登录操作。
+        await worker.ConfigureAwait(false);
+        lock (_sync)
+        {
+            if (_taskToken != taskToken) return;
+            ResetMonitoringState();
+            _taskToken = null;
+            _ending = false;
         }
     }
 
     public void RequestCheck(CancellationToken cancellationToken = default)
     {
-        if (!TaskContext.Instance().IsInitialized)
+        lock (_sync)
         {
-            return;
-        }
+            if (_taskToken != cancellationToken || _ending || cancellationToken.IsCancellationRequested ||
+                _applicationStopping.IsCancellationRequested) return;
 
-        var config = TaskContext.Instance().Config.OtherConfig;
-        if (!IsMonitoringEffective(config))
-        {
-            ResetMonitoringState();
-            return;
-        }
+            var target = _getTarget();
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                if (_checkSource == null)
+                    ResetMonitoringState();
+                else
+                    CancelCheck(); // 检查结束后再清门，确保原任务和恢复操作不会同时使用界面。
+                return;
+            }
 
-        if (!_checkGate.Wait(0))
-        {
-            return;
+            var now = DateTimeOffset.UtcNow;
+            if (!_worker.IsCompleted || now - _lastCheckAt < ProbeInterval) return;
+            _lastCheckAt = now;
+            var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _applicationStopping);
+            _checkSource = source;
+            _worker = Task.Run(() => CheckAsync(target, now, source));
         }
-
-        _ = Task.Run(() => CheckAsync(cancellationToken));
     }
 
-    /// <summary>开关关闭或探测地址为空时不生效。空地址会被探测实现判为 DnsFailure，不能当成断网。</summary>
-    private static bool IsMonitoringEffective(OtherConfig config)
+    // 调用者持有 _sync，取消回调在锁外执行。
+    private void CancelCheck()
     {
-        return config.NetworkHealthMonitoringEnabled && !string.IsNullOrWhiteSpace(config.NetworkProbeTarget);
+        if (_checkSource is { IsCancellationRequested: false } source)
+            _cancelCallbacks = source.CancelAsync();
     }
 
-    private async Task CheckAsync(CancellationToken cancellationToken)
+    private async Task CheckAsync(string target, DateTimeOffset now, CancellationTokenSource source)
     {
+        var token = source.Token;
         try
         {
-            var effectiveCancellationToken = cancellationToken;
-            var config = TaskContext.Instance().Config.OtherConfig;
-            var interval = TimeSpan.FromSeconds(ProbeIntervalSeconds);
-            var now = DateTimeOffset.UtcNow;
-            lock (_stateSync)
+            token.ThrowIfCancellationRequested();
+            var probe = await _probe.ProbeAsync(target, ProbeTimeoutMilliseconds, token).ConfigureAwait(false);
+            lock (_sync)
             {
-                if (now - _lastCheckAt < interval)
+                token.ThrowIfCancellationRequested();
+                if (_getTarget() != target)
                 {
+                    ResetMonitoringState();
                     return;
                 }
-
-                _lastCheckAt = now;
-            }
-
-            var probe = await _probe.ProbeAsync(
-                config.NetworkProbeTarget,
-                ProbeTimeoutMilliseconds,
-                effectiveCancellationToken);
-
-            if (!IsMonitoringEffective(config))
-            {
-                ResetMonitoringState();
-                return;
-            }
-
-            NetworkHealthSnapshot snapshot;
-            lock (_stateSync)
-            {
-                snapshot = NetworkHealthDecisions.CreateSnapshot(
-                    probe,
-                    config.NetworkProbeTarget,
-                    _consecutiveFailures,
-                    now);
-                _consecutiveFailures = snapshot.ConsecutiveFailures;
+                var snapshot = NetworkHealthDecisions.CreateSnapshot(probe, target,
+                    _lastSnapshot?.ConsecutiveFailures ?? 0, now);
                 _lastSnapshot = snapshot;
-            }
-
-            if (snapshot.IsHealthy)
-            {
-                lock (_stateSync)
+                if (!snapshot.IsHealthy)
                 {
-                    _consecutiveFailures = 0;
-                }
-
-                if (_pauseGate.IsNetworkPaused)
-                {
-                    var result = await _recoveryStateMachine.RecoverAsync(effectiveCancellationToken);
-                    if (!result.Succeeded)
+                    if (NetworkHealthDecisions.ShouldPause(snapshot, FailureThreshold))
                     {
-                        _logger.LogWarning("网络已连通但恢复流程未完成：{Message}", result.Message);
+                        _pauseGate.EnterNetworkPause(snapshot);
+                        _logger.LogWarning("网络探测失败，任务已暂停：{Status}，连续失败 {Count} 次", snapshot.Status,
+                            snapshot.ConsecutiveFailures);
                     }
+                    return;
                 }
-
-                return;
+                if (!_pauseGate.IsNetworkPaused) return;
             }
 
-            if (NetworkHealthDecisions.ShouldPause(snapshot, FailureThreshold))
-            {
-                _pauseGate.EnterNetworkPause(snapshot);
-                _logger.LogWarning("网络探测失败，任务已暂停：{Status}，连续失败 {Count} 次", snapshot.Status,
-                    snapshot.ConsecutiveFailures);
-            }
+            var result = await _recoveryStateMachine.RecoverAsync(token).ConfigureAwait(false);
+            if (!result.Succeeded && !token.IsCancellationRequested)
+                _logger.LogWarning("网络已连通但恢复流程未完成：{Message}", result.Message);
         }
-        catch (OperationCanceledException)
-        {
-            // 调用方取消任务时，忽略本次后台探测。
-        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception e)
         {
             _logger.LogError(e, "网络健康监控执行失败");
         }
         finally
         {
-            _checkGate.Release();
+            Task callbacks;
+            lock (_sync)
+            {
+                if (token.IsCancellationRequested)
+                    ResetMonitoringState();
+                callbacks = _cancelCallbacks;
+                _cancelCallbacks = Task.CompletedTask;
+                _checkSource = null;
+            }
+            try
+            {
+                await callbacks.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                _logger.LogError(e, "网络恢复取消回调执行失败");
+            }
+            finally
+            {
+                source.Dispose();
+            }
         }
     }
 
     private void ResetMonitoringState()
     {
-        // 恢复进行中时不清暂停门：清了会让原任务的 WaitIfPaused 提前返回，
-        // 与仍在操作界面的登录恢复抢控制权。等恢复自身结束再清。
-        if (!IsRecoveryInFlight())
-        {
-            _pauseGate.ClearNetworkPause();
-        }
-
-        lock (_stateSync)
-        {
-            _consecutiveFailures = 0;
-            _lastCheckAt = DateTimeOffset.MinValue;
-            _lastSnapshot = null;
-        }
-    }
-
-    private bool IsRecoveryInFlight()
-    {
-        return _recoveryStateMachine.State is
-            LoginRecoveryState.Detecting or
-            LoginRecoveryState.ConfirmingNetworkError or
-            LoginRecoveryState.ReturningToMainUi or
-            LoginRecoveryState.Relogging;
+        _pauseGate.ClearNetworkPause();
+        _lastCheckAt = DateTimeOffset.MinValue;
+        _lastSnapshot = null;
     }
 }

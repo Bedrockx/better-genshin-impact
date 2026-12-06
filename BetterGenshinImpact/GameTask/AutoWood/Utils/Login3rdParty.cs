@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Vanara.PInvoke;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
@@ -100,6 +101,7 @@ internal sealed class Login3rdParty
 
     private bool LoginPrivate(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (Type == The3rdPartyType.Bilibili)
         {
             if (Process.GetProcessesByName("YuanShen").FirstOrDefault() is Process process)
@@ -111,6 +113,7 @@ internal sealed class Login3rdParty
                     var dpiScale = TaskContext.Instance().DpiScale;
                     if (windowType.Contains("协议"))
                     {
+                        ct.ThrowIfCancellationRequested();
                         GameCaptureRegion.GameRegion1080PPosClick(960 + 70 * dpiScale, 540 + 75 * dpiScale);
 
                         // 检查窗口是否还存在
@@ -125,9 +128,9 @@ internal sealed class Login3rdParty
                     }
                     if (windowType.Contains("登录"))
                     {
-                        Thread.Sleep(2000);
+                        Task.Delay(2000, ct).GetAwaiter().GetResult();
                         GameCaptureRegion.GameRegion1080PPosClick(960, 540 + 90 * dpiScale);
-                        Thread.Sleep(2000);
+                        Task.Delay(2000, ct).GetAwaiter().GetResult();
 
                         // 检查窗口是否还存在
                         var (remainingWindow, remainingType) = GetBiliLoginWindow(process);

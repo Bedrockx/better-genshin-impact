@@ -1998,6 +1998,13 @@ public partial class ScriptControlViewModel : ViewModel
             return;
         }
 
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("配置组未启动，当前已有任务在运行");
+            return;
+        }
+
         RunnerContext.Instance.Reset();
 
         TaskProgress taskProgress = new()
@@ -2453,6 +2460,13 @@ public partial class ScriptControlViewModel : ViewModel
 
     public async Task StartGroups(List<ScriptGroup> scriptGroups, TaskProgress? taskProgress = null, bool loop = false)
     {
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("连续配置组未启动，当前已有任务在运行");
+            return;
+        }
+
         _logger.LogInformation("开始连续执行选中配置组:{Names}", string.Join(",", scriptGroups.Select(x => x.Name)));
         try
         {
@@ -2468,40 +2482,45 @@ public partial class ScriptControlViewModel : ViewModel
             }
 
             RunnerContext.Instance.taskProgress = taskProgress;
-            var sg = GetNextScriptGroups(scriptGroups);
-            foreach (var scriptGroup in sg)
+            do
             {
-                if (taskProgress.Next != null)
+                foreach (var scriptGroup in GetNextScriptGroups(scriptGroups))
                 {
-                    if (scriptGroup.Name != taskProgress.Next.GroupName)
+                    flow.Token.ThrowIfCancellationRequested();
+                    if (taskProgress.Next != null && scriptGroup.Name != taskProgress.Next.GroupName)
                     {
                         continue;
                     }
-                }
-                taskProgress.CurrentScriptGroupName = scriptGroup.Name;
-                TaskProgressManager.SaveTaskProgress(taskProgress);
-                await _scriptService.RunMulti(GetNextProjects(scriptGroup), scriptGroup.Name, taskProgress);
-                await Task.Delay(2000);
-            }
-
-            taskProgress.LoopCount++;
-            if (taskProgress is { Loop: true })
-            {
-                taskProgress.LastScriptGroupName = null;
-                taskProgress.LastSuccessScriptGroupProjectInfo = null;
-                taskProgress.Next = null;
-                await StartGroups(scriptGroups, taskProgress);
-            }
-            else
-            {
-                //只有最后一次成功才算
-                if (taskProgress.ConsecutiveFailureCount == 0)
-                {
-                    taskProgress.EndTime = DateTime.Now;
+                    taskProgress.CurrentScriptGroupName = scriptGroup.Name;
                     TaskProgressManager.SaveTaskProgress(taskProgress);
+                    var completed = await _scriptService.RunMulti(GetNextProjects(scriptGroup), scriptGroup.Name, taskProgress);
+                    if (!completed)
+                    {
+                        _logger.LogInformation("配置组 {Name} 未完成，停止连续执行", scriptGroup.Name);
+                        return;
+                    }
+                    await Task.Delay(2000, flow.Token);
                 }
+                flow.Token.ThrowIfCancellationRequested();
+                taskProgress.LoopCount++;
+                if (taskProgress.Loop)
+                {
+                    taskProgress.LastScriptGroupName = null;
+                    taskProgress.LastSuccessScriptGroupProjectInfo = null;
+                    taskProgress.Next = null;
+                }
+            } while (taskProgress.Loop);
 
+            // 只有最后一次成功才算。
+            if (taskProgress.ConsecutiveFailureCount == 0)
+            {
+                taskProgress.EndTime = DateTime.Now;
+                TaskProgressManager.SaveTaskProgress(taskProgress);
             }
+        }
+        catch (OperationCanceledException) when (flow.Token.IsCancellationRequested)
+        {
+            _logger.LogInformation("连续配置组收到停止请求，退出执行");
         }
         catch (Exception e)
         {

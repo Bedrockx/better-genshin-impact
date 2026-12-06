@@ -10,6 +10,7 @@ public sealed class RecoverySession : IRecoverySession
     private TaskExecutionContext? _currentTask;
     private bool _isRecovering;
     private long _generation;
+    private CancellationToken _recoveryToken;
 
     public TaskExecutionContext? CurrentTask
     {
@@ -33,7 +34,29 @@ public sealed class RecoverySession : IRecoverySession
         }
     }
 
-    public bool IsCurrentRecoveryExecution => _recoveryExecutionGeneration.Value != 0;
+    public bool IsCurrentRecoveryExecution
+    {
+        get
+        {
+            var generation = _recoveryExecutionGeneration.Value;
+            lock (_sync)
+            {
+                return _isRecovering && generation == _generation;
+            }
+        }
+    }
+
+    public CancellationToken CurrentRecoveryToken
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _isRecovering && _recoveryExecutionGeneration.Value == _generation
+                    ? _recoveryToken : CancellationToken.None;
+            }
+        }
+    }
 
     public void BeginTask(TaskExecutionContext context)
     {
@@ -54,7 +77,7 @@ public sealed class RecoverySession : IRecoverySession
         }
     }
 
-    public IDisposable? BeginRecovery()
+    public IDisposable? BeginRecovery(CancellationToken token = default)
     {
         lock (_sync)
         {
@@ -64,6 +87,7 @@ public sealed class RecoverySession : IRecoverySession
             }
 
             _isRecovering = true;
+            _recoveryToken = token;
             _generation++;
             _recoveryExecutionGeneration.Value = _generation;
             return new RecoveryLease(this, _generation);
@@ -78,6 +102,7 @@ public sealed class RecoverySession : IRecoverySession
             _currentTask = null;
             _generation++;
             _isRecovering = false;
+            _recoveryToken = default;
         }
     }
 
@@ -93,6 +118,7 @@ public sealed class RecoverySession : IRecoverySession
             if (generation == _generation)
             {
                 _isRecovering = false;
+                _recoveryToken = default;
             }
         }
     }

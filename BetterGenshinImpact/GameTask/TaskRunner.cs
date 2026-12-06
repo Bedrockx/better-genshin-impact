@@ -42,36 +42,41 @@ public class TaskRunner
     /// 加锁并独立运行任务
     /// </summary>
     /// <param name="action"></param>
-    /// <param name="resetCancellationContext">任务开始时是否重建 CancellationContext。</param>
-    /// <param name="clearCancellationContextOnLockFailure">获取信号量锁失败时是否清理 CancellationContext。</param>
     /// <returns></returns>
-    public async Task RunCurrentAsync(
-        Func<Task> action,
-        bool resetCancellationContext = true,
-        bool clearCancellationContextOnLockFailure = false,
-        TaskExecutionContext? recoveryContext = null)
+    public async Task<bool> RunCurrentAsync(Func<Task> action, TaskExecutionContext? recoveryContext = null)
     {
-        // 加锁
-        var hasLock = await TaskSemaphore.WaitAsync(0);
-        if (!hasLock)
+        var context = CancellationContext.Instance;
+        using var flow = context.TryBeginFlow();
+        if (flow is null || !await TaskSemaphore.WaitAsync(0))
         {
             _logger.LogError("任务启动失败：当前存在正在运行中的独立任务，请不要重复执行任务！");
-            if (clearCancellationContextOnLockFailure)
-            {
-                CancellationContext.Instance.Clear();
-            }
-            return;
+            return false;
         }
+
         try
         {
+            var monitor = App.GetService<INetworkHealthMonitor>();
+            var token = context.BeginTask(flow.Token);
+            return await ExecuteAsync(action, recoveryContext, context, monitor, token);
+        }
+        finally
+        {
+            TaskSemaphore.Release();
+        }
+    }
+
+    private async Task<bool> ExecuteAsync(Func<Task> action, TaskExecutionContext? recoveryContext,
+        CancellationContext context, INetworkHealthMonitor? monitor, CancellationToken token)
+    {
+        bool initStarted = false;
+        bool actionStarted = false;
+        try
+        {
+            token.ThrowIfCancellationRequested();
             _logger.LogInformation("→ {Text}", _name + "任务启动！");
 
-            // 初始化
+            initStarted = true;
             Init();
-            if (resetCancellationContext)
-            {
-                CancellationContext.Instance.Set();
-            }
             RunnerContext.Instance.Clear();
 
             if (recoveryContext is { } taskContext)
@@ -79,7 +84,11 @@ public class TaskRunner
                 App.GetService<IRecoverySession>()?.BeginTask(taskContext);
             }
 
+            monitor?.BeginTask(token);
+            token.ThrowIfCancellationRequested();
+            actionStarted = true;
             await action();
+            return !token.IsCancellationRequested;
         }
         catch (NormalEndException e)
         {
@@ -90,6 +99,7 @@ public class TaskRunner
                 // 连续执行时，抛出异常，终止执行
                 throw;
             }
+            return actionStarted && !token.IsCancellationRequested;
         }
         catch (OperationCanceledException)
         {
@@ -100,29 +110,36 @@ public class TaskRunner
                 // 连续执行时，抛出异常，终止执行
                 throw;
             }
+            return false;
         }
         catch (Exception e)
         {
             Notify.Event(NotificationEvent.TaskError).Error("任务执行异常", e);
             _logger.LogError(e.Message);
             _logger.LogDebug(e.StackTrace);
+            return false;
         }
         finally
         {
-            End();
-            _logger.LogInformation("→ {Text}", _name + "任务结束");
-
-            CancellationContext.Instance.Clear();
-            RunnerContext.Instance.Clear();
-            if (recoveryContext is { } completedTaskContext)
+            try
             {
-                App.GetService<IRecoverySession>()?.CompleteTask(completedTaskContext.TaskId);
+                context.Clear();
+                if (monitor != null) await monitor.EndTaskAsync(token);
             }
-
-            // 释放锁
-            if (hasLock)
+            finally
             {
-                TaskSemaphore.Release();
+                try
+                {
+                    App.GetService<IPauseCoordinator>()?.EndTask();
+                    if (recoveryContext is { } completedTaskContext)
+                        App.GetService<IRecoverySession>()?.CompleteTask(completedTaskContext.TaskId);
+                    RunnerContext.Instance.Clear();
+                }
+                finally
+                {
+                    if (initStarted) End();
+                    _logger.LogInformation("→ {Text}", _name + "任务结束");
+                }
             }
         }
     }
@@ -132,31 +149,34 @@ public class TaskRunner
         Task.Run(() => RunCurrentAsync(action));
     }
 
-    public async Task RunThreadAsync(Func<Task> action, TaskExecutionContext? recoveryContext = null)
+    public Task<bool> RunThreadAsync(Func<Task> action, TaskExecutionContext? recoveryContext = null)
     {
-        await Task.Run(() => RunCurrentAsync(action, recoveryContext: recoveryContext));
+        return Task.Run(() => RunCurrentAsync(action, recoveryContext));
     }
 
     public async Task RunSoloTaskAsync(ISoloTask soloTask)
     {
-        // 启动等待之前先进行取消操作的初始化，便于在任务开始前终止任务.
-        CancellationContext.Instance.Set();
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("独立任务未启动，当前已有任务在运行");
+            return;
+        }
 
         // 没启动的时候先启动
         bool waitForMainUi = soloTask.Name != "自动七圣召唤" && !soloTask.Name.Contains("自动音游") &&
                              !soloTask.Name.Contains("幽境危战");
-        await ScriptService.StartGameTask(waitForMainUi);
-        if (CancellationContext.Instance.IsCancellationRequested)
+        try
+        {
+            if (!await ScriptService.StartGameTask(waitForMainUi, flow.Token)) return;
+        }
+        catch (OperationCanceledException) when (flow.Token.IsCancellationRequested)
         {
             _logger.LogInformation("独立任务在启动阶段被取消: {Name}", soloTask.Name);
-            CancellationContext.Instance.Clear();
             return;
         }
         
-        await Task.Run(() => RunCurrentAsync(
-            async () => await soloTask.Start(CancellationContext.Instance.Cts.Token),
-            resetCancellationContext: false,
-            clearCancellationContextOnLockFailure: true));
+        await RunThreadAsync(() => soloTask.Start(CancellationContext.Instance.Cts.Token));
     }
 
     public void Init()

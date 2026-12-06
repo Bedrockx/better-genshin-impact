@@ -73,6 +73,7 @@ public sealed class GenshinLoginAdapter : ILoginAdapter
                 {
                     if (match.Text is "确认" or "确定" or "点击进入")
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         match.Click();
                         await Task.Delay(300, cancellationToken);
                         return true;
@@ -100,9 +101,20 @@ public sealed class GenshinLoginAdapter : ILoginAdapter
         return Bv.IsInMainUi(screen);
     }
 
-    public async Task<bool> ReloginAsync(CancellationToken cancellationToken)
+    public async Task<bool> ReloginAsync(CancellationToken cancellationToken, bool alreadyAtLogin)
     {
-        await new ExitAndReloginJob().Start(cancellationToken);
+        var job = new ExitAndReloginJob();
+        if (alreadyAtLogin)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SystemControl.FocusWindow(TaskContext.Instance().GameHandle);
+            await job.LoginAsync(cancellationToken);
+        }
+        else
+        {
+            await job.Start(cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         using var screen = TaskControl.CaptureToRectArea();
         return Bv.IsInMainUi(screen);
     }
