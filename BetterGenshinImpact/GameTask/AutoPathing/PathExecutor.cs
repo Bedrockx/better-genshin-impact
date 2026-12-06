@@ -137,10 +137,7 @@ public partial class PathExecutor
     {
         // SuspendableDictionary;
         const string sdKey = "PathExecutor";
-        var sd = RunnerContext.Instance.SuspendableDictionary;
-        sd.Remove(sdKey);
-
-        RunnerContext.Instance.SuspendableDictionary.TryAdd(sdKey, pathExecutorSuspend);
+        RunnerContext.Instance.SuspendableDictionary[sdKey] = pathExecutorSuspend;
 
         if (!task.Positions.Any())
         {

@@ -7,4 +7,5 @@ public interface IPauseCoordinator
     bool IsPaused { get; }
     void ToggleManualPause();
     void WaitIfPaused(CancellationToken cancellationToken = default);
+    void EndTask();
 }

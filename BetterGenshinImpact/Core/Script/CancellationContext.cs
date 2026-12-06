@@ -7,8 +7,31 @@ namespace BetterGenshinImpact.Core.Script;
 public class CancellationContext : Singleton<CancellationContext>
 {
     private readonly object _sync = new();
+    private readonly AsyncLocal<CancellationTokenSource?> _flowContext = new();
+    private readonly AsyncLocal<CancellationTokenSource?> _taskContext = new();
+    private CancellationTokenSource? _activeFlow;
     public CancellationTokenSource Cts { get; private set; } = new();
     public bool IsManualStop { get; private set; }
+    internal CancellationToken CurrentFlowToken
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _activeFlow != null && ReferenceEquals(_flowContext.Value, _activeFlow)
+                    ? _activeFlow.Token : CancellationToken.None;
+            }
+        }
+    }
+
+    public bool IsCurrentTaskExecution
+    {
+        get
+        {
+            lock (_sync)
+                return !disposed && ReferenceEquals(_taskContext.Value, Cts);
+        }
+    }
 
     public bool IsCancellationRequested
     {
@@ -16,58 +39,86 @@ public class CancellationContext : Singleton<CancellationContext>
         {
             lock (_sync) 
             {
-                return !disposed && Cts.IsCancellationRequested; 
+                return _activeFlow?.IsCancellationRequested == true || (!disposed && Cts.IsCancellationRequested);
             }
         }
     }
 
     private bool disposed;
 
-    public void Set()
+    // 子任务之间仍由同一流程持有停止信号。无关执行栈不能覆盖当前流程。
+    public FlowLease? TryBeginFlow()
     {
         lock (_sync)
         {
-            Cts = new CancellationTokenSource();
+            // 已结束子任务派生出的延迟回调不能借同一条龙的上下文启动另一项。
+            if (_taskContext.Value is { } inheritedTask && (disposed || !ReferenceEquals(inheritedTask, Cts)))
+                return null;
+            if (_flowContext.Value is { } inherited)
+                return ReferenceEquals(inherited, _activeFlow) ? new FlowLease(this, inherited, false) : null;
+            if (_activeFlow != null)
+                return null;
+            _activeFlow = new CancellationTokenSource();
+            _flowContext.Value = _activeFlow;
             IsManualStop = false;
+            return new FlowLease(this, _activeFlow, true);
+        }
+    }
+
+    public sealed class FlowLease : IDisposable
+    {
+        private readonly CancellationContext _owner;
+        private readonly CancellationTokenSource _source;
+        private readonly bool _ownsSource;
+        internal FlowLease(CancellationContext owner, CancellationTokenSource source, bool ownsSource)
+        {
+            _owner = owner;
+            _source = source;
+            _ownsSource = ownsSource;
+            Token = source.Token;
+        }
+        public CancellationToken Token { get; }
+        public void Dispose()
+        {
+            if (!_ownsSource) return;
+            lock (_owner._sync)
+            {
+                if (!ReferenceEquals(_source, _owner._activeFlow)) return;
+                _owner._flowContext.Value = null;
+                _owner._activeFlow = null;
+            }
+            _source.Dispose();
+        }
+    }
+
+    // 调用方持有 TaskSemaphore，从创建到 Clear 均属于同一个子任务。
+    internal CancellationToken BeginTask(CancellationToken flowToken)
+    {
+        lock (_sync)
+        {
+            Cts = CancellationTokenSource.CreateLinkedTokenSource(flowToken);
+            _taskContext.Value = Cts;
             disposed = false;
+            return Cts.Token;
         }
     }
 
-    public void ManualCancel()
+    public void ManualCancel() => RequestStop(true);
+
+    public void Cancel() => RequestStop(false);
+
+    private void RequestStop(bool manual)
     {
         CancellationTokenSource cts;
         lock (_sync)
         {
-            if (disposed)
+            if (_activeFlow == null && disposed)
             {
                 return;
             }
 
-            IsManualStop = true;
-            cts = Cts;
-        }
-
-        try
-        {
-            cts.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // 并发 Clear 可能已释放 CTS，这里视为已取消/已清理。
-        }
-    }
-
-    public void Cancel()
-    {
-        CancellationTokenSource cts;
-        lock (_sync)
-        {
-            if (disposed)
-            {
-                return;
-            }
-
-            cts = Cts;
+            if (manual) IsManualStop = true;
+            cts = _activeFlow ?? Cts;
         }
 
         try
@@ -92,6 +143,7 @@ public class CancellationContext : Singleton<CancellationContext>
 
             cts = Cts;
             disposed = true;
+            _taskContext.Value = null;
         }
 
         // 先取消再释放：已发出的令牌必须被触发。回调异常不得外抛，否则调用方后续清理会被跳过。
@@ -112,15 +164,10 @@ public class CancellationContext : Singleton<CancellationContext>
     /// </summary>
     public bool TryGetToken(out CancellationToken token)
     {
-        try
+        lock (_sync)
         {
-            token = Cts.Token;
-            return true;
-        }
-        catch (ObjectDisposedException)
-        {
-            token = CancellationToken.None;
-            return false;
+            token = disposed ? CancellationToken.None : Cts.Token;
+            return !disposed;
         }
     }
 

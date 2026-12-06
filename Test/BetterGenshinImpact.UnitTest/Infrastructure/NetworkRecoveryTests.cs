@@ -14,14 +14,59 @@ public class NetworkRecoveryTests
     public void CancellationContext_ShouldCancelIssuedTokenAndSafelyRejectDisposedSource()
     {
         var context = new CancellationContext();
-        var issuedToken = context.Cts.Token;
+        using var flow = context.TryBeginFlow()!;
+        var issuedToken = context.BeginTask(flow.Token);
 
         context.Clear();
 
         Assert.True(issuedToken.IsCancellationRequested);
+        Assert.False(flow.Token.IsCancellationRequested);
         Assert.False(context.TryGetToken(out var disposedToken));
         Assert.Equal(CancellationToken.None, disposedToken);
         Assert.Equal(CancellationToken.None, context.ResolveToken());
+
+        using var next = context.TryBeginFlow()!;
+        Assert.Equal(flow.Token, next.Token);
+        var secondTask = context.BeginTask(next.Token);
+        Assert.False(secondTask.IsCancellationRequested);
+        context.Clear();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CancellationContext_StopBetweenTasksCancelsFlow(bool manual)
+    {
+        var context = new CancellationContext();
+        using var flow = context.TryBeginFlow()!;
+        context.BeginTask(flow.Token);
+        context.Clear();
+        if (manual)
+        {
+            context.ManualCancel();
+        }
+        else
+        {
+            context.Cancel();
+        }
+
+        Assert.True(flow.Token.IsCancellationRequested);
+        Assert.Equal(manual, context.IsManualStop);
+    }
+
+    [Fact]
+    public async Task CancellationContext_ConcurrentStartCannotReplaceOwner()
+    {
+        var context = new CancellationContext();
+        using var flow = context.TryBeginFlow()!;
+        var token = context.BeginTask(flow.Token);
+        Task<bool> rejected;
+        using (ExecutionContext.SuppressFlow())
+            rejected = Task.Run(() => context.TryBeginFlow() == null);
+        Assert.True(await rejected);
+        context.ManualCancel();
+        Assert.True(token.IsCancellationRequested);
+        context.Clear();
     }
 
     [Fact]
@@ -157,6 +202,7 @@ public class NetworkRecoveryTests
         Assert.Equal(1, adapter.ConfirmCount);
         Assert.Equal(0, adapter.ReturnToMainUiCount);
         Assert.Equal(1, adapter.ReloginCount);
+        Assert.True(adapter.AlreadyAtLogin);
         Assert.False(gate.IsNetworkPaused);
     }
 
@@ -172,7 +218,6 @@ public class NetworkRecoveryTests
             TimeSpan.Zero));
         using var coordinator = new PauseCoordinator(
             gate,
-            new StubNetworkHealthMonitor(),
             new RecoverySession(),
             NullLogger<PauseCoordinator>.Instance);
         using var cancellation = new CancellationTokenSource();
@@ -181,7 +226,7 @@ public class NetworkRecoveryTests
         var originalIsSuspend = RunnerContext.Instance.IsSuspend;
         try
         {
-            RunnerContext.Instance.IsSuspend = false;
+            RunnerContext.Instance.IsSuspend = true;
             Assert.Throws<OperationCanceledException>(() => coordinator.WaitIfPaused(cancellation.Token));
         }
         finally
@@ -201,6 +246,7 @@ public class NetworkRecoveryTests
         public int ConfirmCount { get; private set; }
         public int ReturnToMainUiCount { get; private set; }
         public int ReloginCount { get; private set; }
+        public bool AlreadyAtLogin { get; private set; }
 
         public bool CanHandle() => true;
 
@@ -224,20 +270,13 @@ public class NetworkRecoveryTests
             return Task.FromResult(ReturnToMainUiResult);
         }
 
-        public Task<bool> ReloginAsync(CancellationToken cancellationToken)
+        public Task<bool> ReloginAsync(CancellationToken cancellationToken, bool alreadyAtLogin)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            AlreadyAtLogin = alreadyAtLogin;
             ReloginCount++;
             return Task.FromResult(ReloginResult);
         }
     }
 
-    private sealed class StubNetworkHealthMonitor : INetworkHealthMonitor
-    {
-        public NetworkHealthSnapshot? LastSnapshot => null;
-
-        public void RequestCheck(CancellationToken cancellationToken = default)
-        {
-        }
-    }
 }

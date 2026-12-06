@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace BetterGenshinImpact.Infrastructure.NetworkRecovery;
 
@@ -15,8 +16,9 @@ public interface IRecoverySession
     TaskExecutionContext? CurrentTask { get; }
     bool IsRecovering { get; }
     bool IsCurrentRecoveryExecution { get; }
+    CancellationToken CurrentRecoveryToken { get; }
     void BeginTask(TaskExecutionContext context);
     void CompleteTask(string taskId);
-    IDisposable? BeginRecovery();
+    IDisposable? BeginRecovery(CancellationToken token = default);
     void Clear();
 }

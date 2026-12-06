@@ -7,6 +7,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
@@ -656,17 +657,29 @@ public partial class OneDragonFlowViewModel : ViewModel
     [RelayCommand]
     public async Task OnOneKeyExecute()
     {
-        await ExecuteChain();
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("一条龙未启动，当前已有任务在运行");
+            return;
+        }
+
+        try
+        {
+            await ExecuteChain(flow.Token);
+        }
+        catch (OperationCanceledException) when (flow.Token.IsCancellationRequested)
+        {
+            _logger.LogInformation("一条龙收到停止请求，退出执行");
+        }
     }
 
-    private async Task ExecuteChain()
+    private async Task ExecuteChain(CancellationToken flowToken)
     {
         while (true)
         {
+            flowToken.ThrowIfCancellationRequested();
             _logger.LogInformation($"启用一条龙配置：{SelectedConfig.Name}");
-
-            // 启动等待之前先进行取消操作的初始化，便于在任务开始前终止任务.
-            CancellationContext.Instance.Set();
 
             var taskListCopy = new List<OneDragonTaskItem>(TaskList);//避免执行过程中修改TaskList
 
@@ -686,8 +699,6 @@ public partial class OneDragonFlowViewModel : ViewModel
                 {
                     _logger.LogWarning("一条龙：未找到标记的任务，将从头开始执行");
                 }
-                SelectedConfig.NextTaskId = string.Empty;
-                LoadDisplayTaskListFromConfig();
             }
 
             foreach (var task in taskListCopy)
@@ -716,13 +727,18 @@ public partial class OneDragonFlowViewModel : ViewModel
             int enabledoneTaskCount = taskListCopy.Count(t => t.IsEnabled);
             _logger.LogInformation($"启用一条龙任务的数量: {enabledoneTaskCount}");
 
-            await ScriptService.StartGameTask();
-            if (CancellationContext.Instance.IsCancellationRequested)
-            {
-                _logger.LogInformation("一条龙在启动阶段被取消");
-                return;
-            }
+            if (!await ScriptService.StartGameTask(cancellationToken: flowToken)) return;
+            flowToken.ThrowIfCancellationRequested();
 
+            // 启动等待可能被取消，实际开始执行时才消耗单次标记。
+            if (!string.IsNullOrEmpty(SelectedConfig.NextTaskId))
+            {
+                SelectedConfig.NextTaskId = string.Empty;
+                foreach (var task in TaskList)
+                {
+                    task.IsNextTask = false;
+                }
+            }
             SaveConfig();
             int enabledTaskCount = taskListCopy.Count(t =>
                 t.IsEnabled && !ScriptGroupsdefault.Any(d => d.Name == t.Name));
@@ -736,6 +752,7 @@ public partial class OneDragonFlowViewModel : ViewModel
             Notify.Event(NotificationEvent.DragonStart).Success("一条龙启动");
             foreach (var task in taskListCopy)
             {
+                flowToken.ThrowIfCancellationRequested();
                 if (task is { IsEnabled: true, Action: not null })
                 {
                     // 断点续跑：自动保存当前任务标记
@@ -746,13 +763,14 @@ public partial class OneDragonFlowViewModel : ViewModel
                         SaveConfig();
                     }
 
+                    bool completed;
                     if (ScriptGroupsdefault.Any(defaultSg => defaultSg.Name == task.Name))
                     {
                         _logger.LogInformation($"一条龙任务执行: {finishOneTaskcount++}/{enabledoneTaskCount}");
-                        await new TaskRunner().RunThreadAsync(async () =>
+                        completed = await new TaskRunner().RunThreadAsync(async () =>
                         {
                             await task.Action();
-                            await Task.Delay(1000);
+                            await Task.Delay(1000, flowToken);
                         }, new TaskExecutionContext(
                             SelectedConfig.Name,
                             task.Id,
@@ -771,61 +789,61 @@ public partial class OneDragonFlowViewModel : ViewModel
 
                             Notify.Event(NotificationEvent.DragonStart).Success("配置组任务启动");
 
-                            if (SelectedConfig.TaskEnabledList[task.Id])
+                            if (!SelectedConfig.TaskEnabledList[task.Id])
                             {
-                                _logger.LogInformation($"配置组任务执行: {finishTaskcount++}/{enabledTaskCount}");
-                                await Task.Delay(500);
-                                string filePath = Path.Combine(_basePath, _scriptGroupPath, $"{task.Name}.json");
-                                var group = ScriptGroup.FromJson(await File.ReadAllTextAsync(filePath));
-                                // 配置组任务需在 RunMulti 前后成对记录 BeginTask/CompleteTask
-                                var recoverySession = App.GetService<IRecoverySession>();
-                                recoverySession?.BeginTask(new TaskExecutionContext(
-                                    SelectedConfig.Name,
-                                    task.Id,
-                                    task.Name,
-                                    taskListCopy.IndexOf(task),
-                                    group.Name));
-                                try
+                                continue;
+                            }
+
+                            _logger.LogInformation($"配置组任务执行: {finishTaskcount++}/{enabledTaskCount}");
+                            await Task.Delay(500, flowToken);
+                            string filePath = Path.Combine(_basePath, _scriptGroupPath, $"{task.Name}.json");
+                            var group = ScriptGroup.FromJson(await File.ReadAllTextAsync(filePath, flowToken));
+                            // 配置组任务需在 RunMulti 前后成对记录 BeginTask/CompleteTask
+                            var recoverySession = App.GetService<IRecoverySession>();
+                            recoverySession?.BeginTask(new TaskExecutionContext(
+                                SelectedConfig.Name,
+                                task.Id,
+                                task.Name,
+                                taskListCopy.IndexOf(task),
+                                group.Name));
+                            try
+                            {
+                                var scriptService = App.GetService<IScriptService>()!;
+                                completed = await scriptService.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
+                                if (completed)
                                 {
-                                    IScriptService? scriptService = App.GetService<IScriptService>();
-                                    await scriptService!.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
-                                    await Task.Delay(1000);
-                                }
-                                finally
-                                {
-                                    recoverySession?.CompleteTask(task.Id);
+                                    await Task.Delay(1000, flowToken);
                                 }
                             }
+                            finally
+                            {
+                                recoverySession?.CompleteTask(task.Id);
+                            }
+                        }
+                        catch (OperationCanceledException) when (flowToken.IsCancellationRequested)
+                        {
+                            throw;
                         }
                         catch (Exception e)
                         {
                             _logger.LogDebug(e, "执行配置组任务时失败");
                             Toast.Error("执行配置组任务时失败");
+                            return;
                         }
                     }
-                    // 如果任务已经被取消，中断所有任务
-                    if (CancellationContext.Instance.Cts.IsCancellationRequested)
+                    flowToken.ThrowIfCancellationRequested();
+                    if (!completed)
                     {
-                        _logger.LogInformation("任务被取消，退出执行");
-                        if (CancellationContext.Instance.IsManualStop is false)
-                        {
-                            Notify.Event(NotificationEvent.DragonEnd).Success("一条龙和配置组任务结束");
-                        }
-                        return; // 后续的检查任务也不执行
+                        _logger.LogWarning("一条龙子任务 {Name} 未完成，退出执行", task.Name);
+                        return;
                     }
                 }
             }
 
-            // 完成任务检查
-            await new TaskRunner().RunThreadAsync(async () =>
-            {
-                await Task.Delay(500);
-                if (CancellationContext.Instance.IsManualStop is false)
-                {
-                    Notify.Event(NotificationEvent.DragonEnd).Success("一条龙和配置组任务结束");
-                }
-                _logger.LogInformation("一条龙和配置组任务结束");
-            });
+            await Task.Delay(500, flowToken);
+            flowToken.ThrowIfCancellationRequested();
+            Notify.Event(NotificationEvent.DragonEnd).Success("一条龙和配置组任务结束");
+            _logger.LogInformation("一条龙和配置组任务结束");
 
             // 清除断点续跑标记
             // 放在检查之后、完成后操作之前，手动取消等场景不会误清
@@ -838,6 +856,7 @@ public partial class OneDragonFlowViewModel : ViewModel
             }
 
             // 执行完成后操作（启动一条龙除外，在下层循环处理）
+            flowToken.ThrowIfCancellationRequested();
             if (!string.IsNullOrEmpty(SelectedConfig?.CompletionAction) && SelectedConfig?.CompletionAction != "启动一条龙")
             {
                 switch (SelectedConfig.CompletionAction)
