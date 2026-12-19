@@ -715,6 +715,33 @@
                                                  IsChecked="{Binding PathingConfig.MwkDisableSprintEnabled}" />
                             </Grid>
 
+                            <!-- 安娜丝塔夏冲刺策略 -->
+                            <Grid Margin="16,0,16,10"
+                                  Visibility="{Binding IsHurryOnAnastasyaOrAuto, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBlock Grid.Row="0"
+                                              Grid.Column="0"
+                                              FontTypography="Body"
+                                              Text="{i18n:T 安娜丝塔夏使用旧版间歇冲刺}"
+                                              TextWrapping="Wrap" />
+                                <ui:TextBlock Grid.Row="1"
+                                              Grid.Column="0"
+                                              Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                              Text="{i18n:T 开启后改由普通移动逻辑控制冲刺；关闭时上车后持续按住冲刺}"
+                                              TextWrapping="Wrap" />
+                                <ui:ToggleSwitch Grid.Row="0"
+                                                 Grid.RowSpan="2"
+                                                 Grid.Column="1"
+                                                 IsChecked="{Binding PathingConfig.AnastasyaUseLegacySprintEnabled, Mode=TwoWay}" />
+                            </Grid>
+
                         </StackPanel>
                     </ui:CardExpander>
                     </Grid>

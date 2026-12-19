@@ -1284,7 +1284,14 @@ public partial class PathExecutor
                             }
                         }
 
-                        // 上车期间由本逻辑持续按住冲刺键，直接跳过通用移动逻辑，避免 Run/Dash 重新切换冲刺键。
+                        // 旧版策略：上车期间把冲刺交给普通移动逻辑，由 Run/Dash 的间歇冲刺逻辑处理。
+                        if (PartyConfig.AnastasyaUseLegacySprintEnabled)
+                        {
+                            ReleaseAnastasyaSprint();
+                            return false;
+                        }
+
+                        // 新版策略：上车期间由本逻辑持续按住冲刺键，直接跳过通用移动逻辑，避免 Run/Dash 重新切换冲刺键。
                         if (!_anastasyaSprintHeld)
                         {
                             InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
@@ -1305,7 +1312,16 @@ public partial class PathExecutor
                         && (DateTime.UtcNow - _lastLandingTime).TotalSeconds >= AnastasyaStuckCooldownSeconds)
                     {
                         Logger.LogInformation("自动赶路：安娜丝塔夏启动赶路");
-                        // 通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 150ms 间隔。
+
+                        // 旧版策略：不接管冲刺键，上车后由普通移动逻辑继续控制间歇冲刺。
+                        if (PartyConfig.AnastasyaUseLegacySprintEnabled)
+                        {
+                            ReleaseAnastasyaSprint();
+                            await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
+                            return true;
+                        }
+
+                        // 新版策略：通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 150ms 间隔。
                         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                         _anastasyaSprintHeld = false;
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);

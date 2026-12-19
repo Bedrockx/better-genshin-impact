@@ -1033,6 +1033,8 @@
   "独立任务": "Independent Tasks",
   "独立任务设置": "Independent Task Settings",
   "玛薇卡在车上禁用冲刺": "Disable sprint while Mavuika is on her Flamestrider",
+  "安娜丝塔夏使用旧版间歇冲刺": "Anastasya: Use legacy intermittent sprint",
+  "开启后改由普通移动逻辑控制冲刺；关闭时上车后持续按住冲刺": "On: normal movement logic controls sprint. Off: hold sprint continuously after mounting",
   "琴首次拾取空，再次拾取。万叶即使刚使用过技能，也会强制再次拾取。": "Jean picks up again if the first attempt is empty. Kazuha force-picks up again even if his skill was just used.",
   "琴首次拾取空，再次拾取。即使万叶刚使用过技能，也会强制再次拾取。": "Jean picks up again if the first attempt is empty. Force-picks up again even if Kazuha just used his skill.",
   "生成的截图会遮盖右下角的UID区域": "Generated screenshots will cover the UID area in the bottom-right",

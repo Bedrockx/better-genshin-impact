@@ -232,6 +232,12 @@ public partial class PathingPartyConfig : ObservableObject
     private bool _switchToWalkEnabled = false;
 
     /// <summary>
+    /// 安娜丝塔夏使用旧版间歇冲刺策略。false：上车后持续按住冲刺键；true：交给普通移动逻辑控制冲刺。
+    /// </summary>
+    [ObservableProperty]
+    private bool _anastasyaUseLegacySprintEnabled = false;
+
+    /// <summary>
     /// 玛薇卡跳飞开关
     /// </summary>
     [ObservableProperty]
