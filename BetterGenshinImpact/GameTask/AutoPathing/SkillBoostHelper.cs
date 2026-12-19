@@ -1178,6 +1178,7 @@ public partial class PathExecutor
                         && distance > PartyConfig.Distance
                         && !avatar.IsActive(screen2))
                     {
+                        ReleaseAnastasyaSprint();
                         await SwitchToHurryAvatarAsync(screen2, avatar, distance, num, ct);
                         return false;
                     }
