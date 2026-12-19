@@ -43,7 +43,7 @@ public partial class PathExecutor
         public bool FlyingState;
         public int WandererFlightCheckCount;
         /// <summary>
-        /// 新路段开始时需要执行一次检查：进入非 Run/Dash 路段时下车，或安娜丝塔夏新版策略上车时短按冲刺；随 HurryOnState 按路段重置。
+        /// 新路段开始时需要执行一次“非 Run/Dash 路段是否仍在上车状态”的检查；随 HurryOnState 按路段重置。
         /// </summary>
         public bool PendingNewSegmentExitCheck = true;
         /// <summary>
@@ -233,31 +233,18 @@ public partial class PathExecutor
         if (disabledAvatars is { Count: > 0 } && disabledAvatars.Contains(avatar.Name))
             return false;
 
-        // 安娜丝塔夏：每个新路段仅检查一次；非 Run/Dash 路段下车，新版策略且在上车状态时短按一次冲刺。
+        // 安娜丝塔夏：每个新路段仅检查一次，进入非 Run/Dash 路段时若仍在上车状态则下车。
         if (avatar.Name == AnastasyaName && state.PendingNewSegmentExitCheck)
         {
             state.PendingNewSegmentExitCheck = false;
             var isRunDash = waypoint?.MoveMode == MoveModeEnum.Run.Code
                 || waypoint?.MoveMode == MoveModeEnum.Dash.Code;
-            var isMounted = avatar.IsActive(screen2)
-                && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed;
-            if (isRunDash)
+            if (!isRunDash
+                && avatar.IsActive(screen2)
+                && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed)
             {
-                if (!PartyConfig.AnastasyaUseLegacySprintEnabled && isMounted)
-                {
-                    // 每个路段仅一次：松开冲刺，等待 50ms 后按住冲刺 350ms 再松开。
-                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-                    await Delay(AnastasyaSprintPulseReleaseDelayMs, ct);
-                    await SimulateHoldActionAsync(GIActions.SprintMouse, AnastasyaSprintPulseMs, ct);
-                }
-            }
-            else
-            {
-                if (isMounted)
-                {
-                    Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
-                    await SimulateAnastasyaDismountAsync();
-                }
+                Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
+                await SimulateAnastasyaDismountAsync();
             }
         }
 
@@ -1266,14 +1253,8 @@ public partial class PathExecutor
                             }
                         }
 
-                        // 旧版策略：上车期间把冲刺交给普通移动逻辑，由 Run/Dash 的间歇冲刺逻辑处理。
-                        if (PartyConfig.AnastasyaUseLegacySprintEnabled)
-                        {
-                            return false;
-                        }
-
-                        // 新版策略：冲刺只在上车动作中短按一次，后续正常前进，跳过通用冲刺逻辑。
-                        return true;
+                        // 上车期间不接管冲刺键，后续交给 Run/Dash 的普通移动逻辑处理间歇冲刺。
+                        return false;
                     }
 
                     state.FlyingState = false;
@@ -1285,20 +1266,7 @@ public partial class PathExecutor
                         && (DateTime.UtcNow - _lastLandingTime).TotalSeconds >= AnastasyaStuckCooldownSeconds)
                     {
                         Logger.LogInformation("自动赶路：安娜丝塔夏启动赶路");
-
-                        // 旧版策略：不接管冲刺键，上车后由普通移动逻辑继续控制间歇冲刺。
-                        if (PartyConfig.AnastasyaUseLegacySprintEnabled)
-                        {
-                            await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
-                            return true;
-                        }
-
-                        // 新版策略：按住 E 500ms 后松开，等待 500ms，再按住冲刺 350ms 后松开。
-                        // 之后只保持前进，不再由本逻辑控制冲刺键。
-                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
-                        await Delay(AnastasyaSprintStartDelayMs, ct);
-                        await SimulateHoldActionAsync(GIActions.SprintMouse, AnastasyaSprintPulseMs, ct);
                         return true;
                     }
 
@@ -1358,9 +1326,6 @@ public partial class PathExecutor
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
-    private const int AnastasyaSprintStartDelayMs = 500;
-    private const int AnastasyaSprintPulseMs = 350;
-    private const int AnastasyaSprintPulseReleaseDelayMs = 50;
     private const int AnastasyaStuckExitDelayMs = 100;
     private const int AnastasyaStuckRetryDelayMs = 200;
     private const int AnastasyaStuckJumpCount = 4;
