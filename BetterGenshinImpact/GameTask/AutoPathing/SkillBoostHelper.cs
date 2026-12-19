@@ -1178,7 +1178,6 @@ public partial class PathExecutor
                         && distance > PartyConfig.Distance
                         && !avatar.IsActive(screen2))
                     {
-                        ReleaseAnastasyaSprint();
                         await SwitchToHurryAvatarAsync(screen2, avatar, distance, num, ct);
                         return false;
                     }
@@ -1304,7 +1303,7 @@ public partial class PathExecutor
                             return true;
                         }
 
-                        // 新版策略：通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 350ms 间隔。
+                        // 新版策略：通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 500ms 间隔。
                         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                         _anastasyaSprintHeld = false;
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
@@ -1371,7 +1370,7 @@ public partial class PathExecutor
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
-    private const int AnastasyaSprintStartDelayMs = 350;
+    private const int AnastasyaSprintStartDelayMs = 500;
     private const int AnastasyaStuckExitDelayMs = 100;
     private const int AnastasyaStuckRetryDelayMs = 200;
     private const int AnastasyaStuckJumpCount = 4;

@@ -752,7 +752,13 @@ public partial class PathExecutor
     public async Task MoveTo(WaypointForTrack waypoint)
     {
         // 切人
-        await SwitchAvatar(PartyConfig.MainAvatarIndex);
+        // 安娜丝塔夏新版持续冲刺期间，路段切换不切回行走位，避免切人中断技能并松开已按住的冲刺键。
+        if (!(_hurryOnAvatar == AnastasyaName
+              && !PartyConfig.AnastasyaUseLegacySprintEnabled
+              && _anastasyaSprintHeld))
+        {
+            await SwitchAvatar(PartyConfig.MainAvatarIndex);
+        }
         // 切人完成时刻：切人后有约1秒CD，期间无法切换到其他角色（用于生存位）
         var switchAvatarTime = DateTime.UtcNow;
 
