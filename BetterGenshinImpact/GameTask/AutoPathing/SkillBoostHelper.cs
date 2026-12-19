@@ -114,10 +114,6 @@ public partial class PathExecutor
     private DateTime _lastSkillCheckTime = DateTime.MinValue;
     private DateTime _lastVaresaSkillTime = DateTime.MinValue;
     private DateTime _lastLandingTime = DateTime.MinValue;
-    /// <summary>
-    /// 安娜丝塔夏赶路时是否由本逻辑持续按住冲刺键（用于跨路段跟踪按键状态）
-    /// </summary>
-    private bool _anastasyaSprintHeld;
 
     /// <summary>
     /// 夜魂条确实出现过的像素下限。取低值，只用于确认"本段疾冲的条已经画出来了"，
@@ -250,10 +246,6 @@ public partial class PathExecutor
                 {
                     Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
                     await SimulateAnastasyaDismountAsync();
-                }
-                else
-                {
-                    ReleaseAnastasyaSprint();
                 }
             }
         }
@@ -1178,14 +1170,12 @@ public partial class PathExecutor
                         && distance > PartyConfig.Distance
                         && !avatar.IsActive(screen2))
                     {
-                        ReleaseAnastasyaSprint();
                         await SwitchToHurryAvatarAsync(screen2, avatar, distance, num, ct);
                         return false;
                     }
 
                     if (!avatar.IsActive(screen2))
                     {
-                        ReleaseAnastasyaSprint();
                         state.FlyingState = false;
                         _flyStillFrames = 0;
                         return false;
@@ -1200,7 +1190,6 @@ public partial class PathExecutor
                         {
                             if (PartyConfig.SwitchToWalkEnabled)
                             {
-                                ReleaseAnastasyaSprint();
                                 InputHub.ReleaseAll();
                                 var nextIdx = GetSwitchToWalkIndex();
                                 Logger.LogInformation("自动赶路：安娜丝塔夏接近节点，切人步行 {t}", nextIdx);
@@ -1218,7 +1207,6 @@ public partial class PathExecutor
                             }
                             else
                             {
-                                ReleaseAnastasyaSprint();
                                 state.PendingApproach = false;
                                 state.FlyingState = false;
                                 _flyStillFrames = 0;
@@ -1230,7 +1218,6 @@ public partial class PathExecutor
 
                     if (!isRunDash)
                     {
-                        ReleaseAnastasyaSprint();
                         state.FlyingState = false;
                         _flyStillFrames = 0;
                         return false;
@@ -1271,21 +1258,13 @@ public partial class PathExecutor
                         // 旧版策略：上车期间把冲刺交给普通移动逻辑，由 Run/Dash 的间歇冲刺逻辑处理。
                         if (PartyConfig.AnastasyaUseLegacySprintEnabled)
                         {
-                            ReleaseAnastasyaSprint();
                             return false;
                         }
 
-                        // 新版策略：上车期间由本逻辑持续按住冲刺键，直接跳过通用移动逻辑，避免 Run/Dash 重新切换冲刺键。
-                        if (!_anastasyaSprintHeld)
-                        {
-                            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
-                            _anastasyaSprintHeld = true;
-                        }
-
+                        // 新版策略：冲刺只在上车动作中短按一次，后续正常前进，跳过通用冲刺逻辑。
                         return true;
                     }
 
-                    ReleaseAnastasyaSprint();
                     state.FlyingState = false;
                     _flyStillFrames = 0;
 
@@ -1299,18 +1278,16 @@ public partial class PathExecutor
                         // 旧版策略：不接管冲刺键，上车后由普通移动逻辑继续控制间歇冲刺。
                         if (PartyConfig.AnastasyaUseLegacySprintEnabled)
                         {
-                            ReleaseAnastasyaSprint();
                             await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
                             return true;
                         }
 
-                        // 新版策略：通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 500ms 间隔。
+                        // 新版策略：按住 E 500ms 后松开，等待 500ms，再按住冲刺 350ms 后松开。
+                        // 之后只保持前进，不再由本逻辑控制冲刺键。
                         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-                        _anastasyaSprintHeld = false;
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
                         await Delay(AnastasyaSprintStartDelayMs, ct);
-                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
-                        _anastasyaSprintHeld = true;
+                        await SimulateHoldActionAsync(GIActions.SprintMouse, AnastasyaSprintPulseMs, ct);
                         return true;
                     }
 
@@ -1323,7 +1300,6 @@ public partial class PathExecutor
                     and not OperationCanceledException)
                 {
                     Logger.LogError(e, $"[{avatar.Name}] 赶路逻辑异常");
-                    ReleaseAnastasyaSprint();
                     state.FlyingState = false;
                     return false;
                 }
@@ -1372,6 +1348,7 @@ public partial class PathExecutor
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
     private const int AnastasyaSprintStartDelayMs = 500;
+    private const int AnastasyaSprintPulseMs = 350;
     private const int AnastasyaStuckExitDelayMs = 100;
     private const int AnastasyaStuckRetryDelayMs = 200;
     private const int AnastasyaStuckJumpCount = 4;
@@ -1698,22 +1675,11 @@ public partial class PathExecutor
     }
 
     /// <summary>
-    /// 松开安娜丝塔夏赶路时由本逻辑持续按住的冲刺键。
-    /// </summary>
-    private void ReleaseAnastasyaSprint()
-    {
-        if (!_anastasyaSprintHeld) return;
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-        _anastasyaSprintHeld = false;
-    }
-
-    /// <summary>
     /// 安娜丝塔夏下车动作：松开全部按键后间隔 50ms 连点三次 E。
     /// </summary>
     private async Task SimulateAnastasyaDismountAsync()
     {
         InputHub.ReleaseAll();
-        _anastasyaSprintHeld = false;
         for (var i = 0; i < 3; i++)
         {
             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
