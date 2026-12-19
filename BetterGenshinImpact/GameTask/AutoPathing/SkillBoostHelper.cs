@@ -143,17 +143,13 @@ public partial class PathExecutor
     /// </summary>
     private DateTime _lastFlyStartTime = DateTime.MinValue;
     /// <summary>
-    /// 飞行中上一帧距离（夜兰专用），用于检测飞行卡顿（连续2帧距离变化不超过8）
+    /// 飞行中上一帧距离（夜兰、安娜丝塔夏共用；不同角色不会同时赶路），用于检测飞行卡顿（连续2帧距离变化不超过8）
     /// </summary>
     private double _lastFlyDistance;
     /// <summary>
     /// 赶路中连续无进展的检查次数（夜兰、安娜丝塔夏共用；不同角色不会同时赶路）
     /// </summary>
     private int _flyStillFrames;
-    /// <summary>
-    /// 安娜丝塔夏卡死判定使用的上一次地图位置
-    /// </summary>
-    private Point2f? _lastHurryOnPosition;
     /// <summary>
     /// 法尔伽下次可施放E的时间（null 表示可施放），施放E后置为2秒后
     /// </summary>
@@ -232,7 +228,6 @@ public partial class PathExecutor
         bool isPoint,
         Avatar? avatar,
         ImageRegion screen2,
-        Point2f position,
         int num,
         HurryOnState state,
         List<string>? disabledAvatars)
@@ -1193,7 +1188,6 @@ public partial class PathExecutor
                         ReleaseAnastasyaSprint();
                         state.FlyingState = false;
                         _flyStillFrames = 0;
-                        _lastHurryOnPosition = null;
                         return false;
                     }
 
@@ -1216,7 +1210,6 @@ public partial class PathExecutor
                                     state.PendingApproach = false;
                                     state.FlyingState = false;
                                     _flyStillFrames = 0;
-                                    _lastHurryOnPosition = null;
                                 }
                             }
                             else if (anastasyaIconState == AnastasyaESkillIconState.Transformed)
@@ -1229,7 +1222,6 @@ public partial class PathExecutor
                                 state.PendingApproach = false;
                                 state.FlyingState = false;
                                 _flyStillFrames = 0;
-                                _lastHurryOnPosition = null;
                             }
 
                             return false;
@@ -1241,7 +1233,6 @@ public partial class PathExecutor
                         ReleaseAnastasyaSprint();
                         state.FlyingState = false;
                         _flyStillFrames = 0;
-                        _lastHurryOnPosition = null;
                         return false;
                     }
 
@@ -1251,36 +1242,29 @@ public partial class PathExecutor
                         {
                             state.FlyingState = true;
                             _flyStillFrames = 0;
-                            _lastHurryOnPosition = position;
+                            _lastFlyDistance = distance;
                             _lastSkillCheckTime = DateTime.UtcNow;
                         }
                         else if ((DateTime.UtcNow - _lastSkillCheckTime).TotalSeconds >= AnastasyaStuckCheckIntervalSeconds)
                         {
-                            // 与夜兰一致的 0.5 秒检查节拍；连续两次无有效位移才判定卡死。
+                            // 与夜兰一致的 0.5 秒检查节拍；连续两次距离变化不超过 8 才判定卡死。
                             _lastSkillCheckTime = DateTime.UtcNow;
-                            if (_lastHurryOnPosition is { } previousPosition
-                                && (position.X != 0 || position.Y != 0))
+                            if (Math.Abs(distance - _lastFlyDistance) <= AnastasyaStuckDistanceThreshold)
                             {
-                                var moved = Math.Abs(position.X - previousPosition.X)
-                                    + Math.Abs(position.Y - previousPosition.Y);
-                                if (moved < AnastasyaStuckMoveThreshold)
-                                {
-                                    _flyStillFrames++;
-                                }
-                                else
-                                {
-                                    _flyStillFrames = 0;
-                                }
+                                _flyStillFrames++;
+                            }
+                            else
+                            {
+                                _flyStillFrames = 0;
+                            }
 
-                                _lastHurryOnPosition = position;
-                                if (_flyStillFrames >= 2)
-                                {
-                                    _flyStillFrames = 0;
-                                    _lastHurryOnPosition = null;
-                                    Logger.LogWarning("自动赶路：安娜丝塔夏卡死，执行退出流程");
-                                    await HandleAnastasyaStuckAsync(state);
-                                    return false;
-                                }
+                            _lastFlyDistance = distance;
+                            if (_flyStillFrames >= 2)
+                            {
+                                _flyStillFrames = 0;
+                                Logger.LogWarning("自动赶路：安娜丝塔夏卡死，执行退出流程");
+                                await HandleAnastasyaStuckAsync(state);
+                                return false;
                             }
                         }
 
@@ -1304,7 +1288,6 @@ public partial class PathExecutor
                     ReleaseAnastasyaSprint();
                     state.FlyingState = false;
                     _flyStillFrames = 0;
-                    _lastHurryOnPosition = null;
 
                     // E 图标为常态 e 且距离满足时才触发上车；卡死退出成功后 3 秒内禁止上车。
                     if (anastasyaIconState == AnastasyaESkillIconState.Normal
@@ -1383,7 +1366,7 @@ public partial class PathExecutor
         Transformed
     }
     private const double AnastasyaStuckCheckIntervalSeconds = 0.5;
-    private const double AnastasyaStuckMoveThreshold = 2;
+    private const double AnastasyaStuckDistanceThreshold = 8;
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
@@ -1764,7 +1747,6 @@ public partial class PathExecutor
             {
                 state.FlyingState = false;
                 _flyStillFrames = 0;
-                _lastHurryOnPosition = null;
                 _lastLandingTime = DateTime.UtcNow;
                 Logger.LogInformation("自动赶路：安娜丝塔夏卡死退出成功");
                 return;
@@ -2224,7 +2206,7 @@ public partial class PathExecutor
     /// 尝试执行赶路技能逻辑（含旋转稳定性跟踪、节点类型过滤）
     /// </summary>
     /// <returns>true 表示赶路逻辑已处理，主循环应 continue</returns>
-    private async Task<bool> TryHurryOnAsync(double diff, WaypointForTrack waypoint, double distance, ImageRegion screen, Point2f position, int num, HurryOnState hurryOnState)
+    private async Task<bool> TryHurryOnAsync(double diff, WaypointForTrack waypoint, double distance, ImageRegion screen, int num, HurryOnState hurryOnState)
     {
         try
         {
@@ -2260,7 +2242,7 @@ public partial class PathExecutor
                 nextDistance = Navigation.GetDistance(waypoint, new Point2f((float)nextWaypoint.X, (float)nextWaypoint.Y));
             }
 
-            var result = await ExecuteHurryOnAsync(waypoint, nextWaypoint, distance, nextDistance, true, avatar, screen, position, num, hurryOnState, default);
+            var result = await ExecuteHurryOnAsync(waypoint, nextWaypoint, distance, nextDistance, true, avatar, screen, num, hurryOnState, default);
             // Logger.LogInformation("[赶路调试] TryHurryOnAsync  exit: result={r}", result);
             return result;
         }

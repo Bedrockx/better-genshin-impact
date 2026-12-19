@@ -929,7 +929,7 @@ public partial class PathExecutor
             }
 
             // 赶路逻辑（使用角色技能加速赶路）
-            var hurryOnResult = await TryHurryOnAsync(diff, waypoint, distance, screen, position, num, hurryOnState);
+            var hurryOnResult = await TryHurryOnAsync(diff, waypoint, distance, screen, num, hurryOnState);
             if (hurryOnResult)
             {
                 // continue 会跳过底部 await Delay(...)，
