@@ -47,6 +47,14 @@ public partial class PathExecutor
         /// </summary>
         public bool PendingNewSegmentExitCheck = true;
         /// <summary>
+        /// 安娜丝塔夏卡死判定：最近 0.5 秒内到当前目标点的距离样本。
+        /// </summary>
+        public readonly Queue<(DateTime Time, double Distance)> AnastasyaDistanceSamples = new();
+        /// <summary>
+        /// 安娜丝塔夏卡死判定：最近 1 秒内计算出的 0.5 秒最小距离 x。
+        /// </summary>
+        public readonly Queue<(DateTime Time, double MinDistance)> AnastasyaMinDistanceSamples = new();
+        /// <summary>
         /// 上次施放瓦雷莎 E 时的剩余距离。NaN = 本段尚未放 E。
         /// </summary>
         public double VaresaLastSkillDistance = double.NaN;
@@ -143,13 +151,9 @@ public partial class PathExecutor
     /// </summary>
     private double _lastFlyDistance;
     /// <summary>
-    /// 赶路中连续无进展的检查次数（夜兰、安娜丝塔夏共用；不同角色不会同时赶路）
+    /// 飞行中距离无明显变化的连续帧数（夜兰专用）
     /// </summary>
     private int _flyStillFrames;
-    /// <summary>
-    /// 安娜丝塔夏卡死判定使用的上一次地图位置
-    /// </summary>
-    private Point2f? _lastHurryOnPosition;
     /// <summary>
     /// 法尔伽下次可施放E的时间（null 表示可施放），施放E后置为2秒后
     /// </summary>
@@ -1179,8 +1183,8 @@ public partial class PathExecutor
                     if (!avatar.IsActive(screen2))
                     {
                         state.FlyingState = false;
-                        _flyStillFrames = 0;
-                        _lastHurryOnPosition = null;
+                        state.AnastasyaDistanceSamples.Clear();
+                        state.AnastasyaMinDistanceSamples.Clear();
                         return false;
                     }
 
@@ -1201,8 +1205,8 @@ public partial class PathExecutor
                                 {
                                     state.PendingApproach = false;
                                     state.FlyingState = false;
-                                    _flyStillFrames = 0;
-                                    _lastHurryOnPosition = null;
+                                    state.AnastasyaDistanceSamples.Clear();
+                                    state.AnastasyaMinDistanceSamples.Clear();
                                 }
                             }
                             else if (anastasyaIconState == AnastasyaESkillIconState.Transformed)
@@ -1213,8 +1217,8 @@ public partial class PathExecutor
                             {
                                 state.PendingApproach = false;
                                 state.FlyingState = false;
-                                _flyStillFrames = 0;
-                                _lastHurryOnPosition = null;
+                                state.AnastasyaDistanceSamples.Clear();
+                                state.AnastasyaMinDistanceSamples.Clear();
                             }
 
                             return false;
@@ -1224,8 +1228,8 @@ public partial class PathExecutor
                     if (!isRunDash)
                     {
                         state.FlyingState = false;
-                        _flyStillFrames = 0;
-                        _lastHurryOnPosition = null;
+                        state.AnastasyaDistanceSamples.Clear();
+                        state.AnastasyaMinDistanceSamples.Clear();
                         return false;
                     }
 
@@ -1234,47 +1238,22 @@ public partial class PathExecutor
                         if (!state.FlyingState)
                         {
                             state.FlyingState = true;
-                            _flyStillFrames = 0;
-                            _lastHurryOnPosition = position;
-                            _lastSkillCheckTime = DateTime.UtcNow;
-                            return false;
+                            state.AnastasyaDistanceSamples.Clear();
+                            state.AnastasyaMinDistanceSamples.Clear();
                         }
 
-                        // 与夜兰一致的 0.5 秒检查节拍；连续两次无有效位移才判定卡死。
-                        if ((DateTime.UtcNow - _lastSkillCheckTime).TotalSeconds >= AnastasyaStuckCheckIntervalSeconds)
+                        if (IsAnastasyaStuckByDistance(state, distance, DateTime.UtcNow))
                         {
-                            _lastSkillCheckTime = DateTime.UtcNow;
-                            if (_lastHurryOnPosition is { } previousPosition
-                                && (position.X != 0 || position.Y != 0))
-                            {
-                                var moved = Math.Abs(position.X - previousPosition.X)
-                                    + Math.Abs(position.Y - previousPosition.Y);
-                                if (moved < AnastasyaStuckMoveThreshold)
-                                {
-                                    _flyStillFrames++;
-                                }
-                                else
-                                {
-                                    _flyStillFrames = 0;
-                                }
-
-                                _lastHurryOnPosition = position;
-                                if (_flyStillFrames >= 2)
-                                {
-                                    _flyStillFrames = 0;
-                                    _lastHurryOnPosition = null;
-                                    Logger.LogWarning("自动赶路：安娜丝塔夏卡死，执行退出流程");
-                                    await HandleAnastasyaStuckAsync(state);
-                                }
-                            }
+                            Logger.LogWarning("自动赶路：安娜丝塔夏卡死，执行退出流程");
+                            await HandleAnastasyaStuckAsync(state);
                         }
 
                         return false;
                     }
 
                     state.FlyingState = false;
-                    _flyStillFrames = 0;
-                    _lastHurryOnPosition = null;
+                    state.AnastasyaDistanceSamples.Clear();
+                    state.AnastasyaMinDistanceSamples.Clear();
 
                     // E 图标为常态 e 且距离满足时才触发上车；卡死退出成功后 3 秒内禁止上车。
                     if (anastasyaIconState == AnastasyaESkillIconState.Normal
@@ -1336,8 +1315,9 @@ public partial class PathExecutor
         Normal,
         Transformed
     }
-    private const double AnastasyaStuckCheckIntervalSeconds = 0.5;
-    private const double AnastasyaStuckMoveThreshold = 2;
+    private const double AnastasyaStuckDistanceWindowSeconds = 0.5;
+    private const double AnastasyaStuckStableWindowSeconds = 1;
+    private const double AnastasyaStuckStableTolerance = 2;
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
@@ -1682,6 +1662,40 @@ public partial class PathExecutor
     }
 
     /// <summary>
+    /// 安娜丝塔夏卡死判定：每帧记录到当前目标点的距离，维护最近 0.5 秒内的最小距离 x；
+    /// 最近 1 秒内 x 的极差不超过容差时判定为无进展（卡死）。样本随 HurryOnState 按路段重置。
+    /// </summary>
+    private static bool IsAnastasyaStuckByDistance(HurryOnState state, double distance, DateTime now)
+    {
+        var distanceSamples = state.AnastasyaDistanceSamples;
+        distanceSamples.Enqueue((now, distance));
+        while (distanceSamples.Count > 0
+               && (now - distanceSamples.Peek().Time).TotalSeconds > AnastasyaStuckDistanceWindowSeconds)
+        {
+            distanceSamples.Dequeue();
+        }
+
+        var minDistance = distanceSamples.Min(sample => sample.Distance);
+        var minDistanceSamples = state.AnastasyaMinDistanceSamples;
+        minDistanceSamples.Enqueue((now, minDistance));
+        while (minDistanceSamples.Count > 0
+               && (now - minDistanceSamples.Peek().Time).TotalSeconds > AnastasyaStuckStableWindowSeconds)
+        {
+            minDistanceSamples.Dequeue();
+        }
+
+        if (minDistanceSamples.Count == 0
+            || (now - minDistanceSamples.Peek().Time).TotalSeconds < AnastasyaStuckStableWindowSeconds)
+        {
+            return false;
+        }
+
+        var maxX = minDistanceSamples.Max(sample => sample.MinDistance);
+        var minX = minDistanceSamples.Min(sample => sample.MinDistance);
+        return maxX - minX <= AnastasyaStuckStableTolerance;
+    }
+
+    /// <summary>
     /// 安娜丝塔夏卡死退出：三次 E → 100ms → 四次空格 → 检查状态；失败则等待 200ms 重试。
     /// 中途不检查状态，四次空格后才检查；成功后记录退出时间，用于 3 秒上车硬冷却。
     /// </summary>
@@ -1705,8 +1719,8 @@ public partial class PathExecutor
             if (GetAnastasyaESkillIconState(checkScreen) != AnastasyaESkillIconState.Transformed)
             {
                 state.FlyingState = false;
-                _flyStillFrames = 0;
-                _lastHurryOnPosition = null;
+                state.AnastasyaDistanceSamples.Clear();
+                state.AnastasyaMinDistanceSamples.Clear();
                 _lastLandingTime = DateTime.UtcNow;
                 Logger.LogInformation("自动赶路：安娜丝塔夏卡死退出成功");
                 return;
