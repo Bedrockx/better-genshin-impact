@@ -1247,7 +1247,7 @@ public partial class PathExecutor
                         }
                         else if ((DateTime.UtcNow - _lastSkillCheckTime).TotalSeconds >= AnastasyaStuckCheckIntervalSeconds)
                         {
-                            // 与夜兰一致的 0.5 秒检查节拍；连续两次距离变化不超过 8 才判定卡死。
+                            // 0.5 秒检查节拍；连续三次距离变化不超过 5 才判定卡死。
                             _lastSkillCheckTime = DateTime.UtcNow;
                             if (Math.Abs(distance - _lastFlyDistance) <= AnastasyaStuckDistanceThreshold)
                             {
@@ -1259,7 +1259,7 @@ public partial class PathExecutor
                             }
 
                             _lastFlyDistance = distance;
-                            if (_flyStillFrames >= 2)
+                            if (_flyStillFrames >= AnastasyaStuckConsecutiveChecks)
                             {
                                 _flyStillFrames = 0;
                                 Logger.LogWarning("自动赶路：安娜丝塔夏卡死，执行退出流程");
@@ -1366,7 +1366,8 @@ public partial class PathExecutor
         Transformed
     }
     private const double AnastasyaStuckCheckIntervalSeconds = 0.5;
-    private const double AnastasyaStuckDistanceThreshold = 8;
+    private const double AnastasyaStuckDistanceThreshold = 5;
+    private const int AnastasyaStuckConsecutiveChecks = 3;
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
