@@ -43,7 +43,7 @@ public partial class PathExecutor
         public bool FlyingState;
         public int WandererFlightCheckCount;
         /// <summary>
-        /// 新路段开始时需要执行一次“非 Run/Dash 路段是否仍在上车状态”的检查；随 HurryOnState 按路段重置。
+        /// 新路段开始时需要执行一次检查：进入非 Run/Dash 路段时下车，或安娜丝塔夏新版策略上车时短按冲刺；随 HurryOnState 按路段重置。
         /// </summary>
         public bool PendingNewSegmentExitCheck = true;
         /// <summary>
@@ -233,20 +233,28 @@ public partial class PathExecutor
         if (disabledAvatars is { Count: > 0 } && disabledAvatars.Contains(avatar.Name))
             return false;
 
-        // 安娜丝塔夏：每个新路段仅检查一次，进入非 Run/Dash 路段时若仍在上车状态则下车。
+        // 安娜丝塔夏：每个新路段仅检查一次；非 Run/Dash 路段下车，新版策略且在上车状态时短按一次冲刺。
         if (avatar.Name == AnastasyaName && state.PendingNewSegmentExitCheck)
         {
             state.PendingNewSegmentExitCheck = false;
             var isRunDash = waypoint?.MoveMode == MoveModeEnum.Run.Code
                 || waypoint?.MoveMode == MoveModeEnum.Dash.Code;
+            var isMounted = avatar.IsActive(screen2)
+                && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed;
             if (!isRunDash)
             {
-                if (avatar.IsActive(screen2)
-                    && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed)
+                if (isMounted)
                 {
                     Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
                     await SimulateAnastasyaDismountAsync();
                 }
+            }
+            else if (!PartyConfig.AnastasyaUseLegacySprintEnabled && isMounted)
+            {
+                // 每个路段仅一次：松开冲刺，等待 50ms 后按住冲刺 350ms 再松开。
+                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                await Delay(AnastasyaSprintPulseReleaseDelayMs, ct);
+                await SimulateHoldActionAsync(GIActions.SprintMouse, AnastasyaSprintPulseMs, ct);
             }
         }
 
@@ -1349,6 +1357,7 @@ public partial class PathExecutor
     private const int AnastasyaESkillTapIntervalMs = 50;
     private const int AnastasyaSprintStartDelayMs = 500;
     private const int AnastasyaSprintPulseMs = 350;
+    private const int AnastasyaSprintPulseReleaseDelayMs = 50;
     private const int AnastasyaStuckExitDelayMs = 100;
     private const int AnastasyaStuckRetryDelayMs = 200;
     private const int AnastasyaStuckJumpCount = 4;
