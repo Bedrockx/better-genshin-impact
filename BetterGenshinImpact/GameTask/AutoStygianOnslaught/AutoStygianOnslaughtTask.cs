@@ -1024,6 +1024,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             KazuhaPickupEnabled = false,
             PickDropsAfterFightEnabled = false,
             Timeout = 600,
+            PreBattlePreparationEnabled = true,
         };
 
         var jsonTask = new AutoFightJsonTask(jsonParam);
