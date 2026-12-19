@@ -1267,6 +1267,8 @@ public partial class PathExecutor
                     {
                         Logger.LogInformation("自动赶路：安娜丝塔夏启动赶路");
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
+                        // 安娜丝塔夏 E 冷却固定 15 秒，通过 CdFallbackMap + combat_avatar.json 配置兜底。
+                        ESkillCdTracker.ApplyFallback(avatar.Name, log: false);
                         return true;
                     }
 
