@@ -1304,7 +1304,7 @@ public partial class PathExecutor
                             return true;
                         }
 
-                        // 新版策略：通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 150ms 间隔。
+                        // 新版策略：通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 350ms 间隔。
                         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                         _anastasyaSprintHeld = false;
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
@@ -1370,10 +1370,11 @@ public partial class PathExecutor
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
-    private const int AnastasyaSprintStartDelayMs = 150;
+    private const int AnastasyaSprintStartDelayMs = 350;
     private const int AnastasyaStuckExitDelayMs = 100;
     private const int AnastasyaStuckRetryDelayMs = 200;
     private const int AnastasyaStuckJumpCount = 4;
+    private const int AnastasyaStuckNormalAttackDelayMs = 300;
 
     /// <summary>
     /// 玛薇卡E技能图标状态识别阈值（评分须严格大于该值才视为匹配，防止空模型误判）
@@ -1723,8 +1724,8 @@ public partial class PathExecutor
     }
 
     /// <summary>
-    /// 安娜丝塔夏卡死退出：三次 E → 100ms → 四次空格 → 检查状态；失败则等待 200ms 重试。
-    /// 中途不检查状态，四次空格后才检查；成功后记录退出时间，用于 3 秒上车硬冷却。
+    /// 安娜丝塔夏卡死退出：三次 E → 100ms → 四次空格 → 一次普攻 → 检查状态；失败则等待 200ms 重试。
+    /// 中途不检查状态，四次空格和普攻后才检查；成功后记录退出时间，用于 3 秒上车硬冷却。
     /// </summary>
     private async Task HandleAnastasyaStuckAsync(HurryOnState state)
     {
@@ -1736,11 +1737,11 @@ public partial class PathExecutor
             for (var i = 0; i < AnastasyaStuckJumpCount; i++)
             {
                 InputHub.Foreground.SimulateAction(GIActions.Jump);
-                if (i < AnastasyaStuckJumpCount - 1)
-                {
-                    await Delay(AnastasyaESkillTapIntervalMs, ct);
-                }
+                await Delay(AnastasyaESkillTapIntervalMs, ct);
             }
+
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+            await Delay(AnastasyaStuckNormalAttackDelayMs, ct);
 
             using var checkScreen = CaptureToRectArea();
             if (GetAnastasyaESkillIconState(checkScreen) != AnastasyaESkillIconState.Transformed)
