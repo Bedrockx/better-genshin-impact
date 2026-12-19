@@ -241,20 +241,23 @@ public partial class PathExecutor
                 || waypoint?.MoveMode == MoveModeEnum.Dash.Code;
             var isMounted = avatar.IsActive(screen2)
                 && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed;
-            if (!isRunDash)
+            if (isRunDash)
+            {
+                if (!PartyConfig.AnastasyaUseLegacySprintEnabled && isMounted)
+                {
+                    // 每个路段仅一次：松开冲刺，等待 50ms 后按住冲刺 350ms 再松开。
+                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                    await Delay(AnastasyaSprintPulseReleaseDelayMs, ct);
+                    await SimulateHoldActionAsync(GIActions.SprintMouse, AnastasyaSprintPulseMs, ct);
+                }
+            }
+            else
             {
                 if (isMounted)
                 {
                     Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
                     await SimulateAnastasyaDismountAsync();
                 }
-            }
-            else if (!PartyConfig.AnastasyaUseLegacySprintEnabled && isMounted)
-            {
-                // 每个路段仅一次：松开冲刺，等待 50ms 后按住冲刺 350ms 再松开。
-                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-                await Delay(AnastasyaSprintPulseReleaseDelayMs, ct);
-                await SimulateHoldActionAsync(GIActions.SprintMouse, AnastasyaSprintPulseMs, ct);
             }
         }
 
