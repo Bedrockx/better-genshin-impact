@@ -462,6 +462,13 @@
     "len": 5
   },
   {
+    "name": "妖精绿艾",
+    "color": "白",
+    "file": "白/妖精绿艾.png",
+    "itemName": "妖精绿艾",
+    "len": 4
+  },
+  {
     "name": "子探测单元",
     "color": "白",
     "file": "白/子探测单元.png",
@@ -649,6 +656,13 @@
     "file": "白/松茸.png",
     "itemName": "松茸",
     "len": 2
+  },
+  {
+    "name": "析晶褶伞",
+    "color": "白",
+    "file": "白/析晶褶伞.png",
+    "itemName": "析晶褶伞",
+    "len": 4
   },
   {
     "name": "枣椰",
@@ -994,6 +1008,13 @@
     "len": 2
   },
   {
+    "name": "笼酸浆",
+    "color": "白",
+    "file": "白/笼酸浆.png",
+    "itemName": "笼酸浆",
+    "len": 3
+  },
+  {
     "name": "紫晶块",
     "color": "白",
     "file": "白/紫晶块.png",
@@ -1334,6 +1355,13 @@
     "color": "白",
     "file": "白/颗粒果.png",
     "itemName": "颗粒果",
+    "len": 3
+  },
+  {
+    "name": "风息花",
+    "color": "白",
+    "file": "白/风息花.png",
+    "itemName": "风息花",
     "len": 3
   },
   {
@@ -1750,6 +1778,13 @@
     "len": 4
   },
   {
+    "name": "雪结无明心",
+    "color": "紫",
+    "file": "紫/雪结无明心.png",
+    "itemName": "雪结无明心",
+    "len": 5
+  },
+  {
     "name": "雾虚灯芯",
     "color": "紫",
     "file": "紫/雾虚灯芯.png",
@@ -1771,10 +1806,38 @@
     "len": 4
   },
   {
+    "name": "「坚忍」的教导",
+    "color": "绿",
+    "file": "绿/「坚忍」的教导.png",
+    "itemName": "「坚忍」的教导",
+    "len": 5
+  },
+  {
     "name": "「慈爱」的教导",
     "color": "绿",
     "file": "绿/「慈爱」的教导.png",
     "itemName": "「慈爱」的教导",
+    "len": 5
+  },
+  {
+    "name": "「荣光」的教导",
+    "color": "绿",
+    "file": "绿/「荣光」的教导.png",
+    "itemName": "「荣光」的教导",
+    "len": 5
+  },
+  {
+    "name": "冒险家之花",
+    "color": "绿",
+    "file": "绿/冒险家之花.png",
+    "itemName": "冒险家之花",
+    "len": 5
+  },
+  {
+    "name": "冒险家头带",
+    "color": "绿",
+    "file": "绿/冒险家头带.png",
+    "itemName": "冒险家头带",
     "len": 5
   },
   {
@@ -2209,6 +2272,13 @@
     "color": "绿",
     "file": "绿/隙间之核.png",
     "itemName": "隙间之核",
+    "len": 4
+  },
+  {
+    "name": "雪结片心",
+    "color": "绿",
+    "file": "绿/雪结片心.png",
+    "itemName": "雪结片心",
     "len": 4
   },
   {
@@ -2783,6 +2853,13 @@
     "color": "蓝",
     "file": "蓝/隐兽利爪.png",
     "itemName": "隐兽利爪",
+    "len": 4
+  },
+  {
+    "name": "雪结镜心",
+    "color": "蓝",
+    "file": "蓝/雪结镜心.png",
+    "itemName": "雪结镜心",
     "len": 4
   },
   {
