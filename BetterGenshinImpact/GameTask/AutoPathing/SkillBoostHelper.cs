@@ -122,6 +122,10 @@ public partial class PathExecutor
     private DateTime _lastSkillCheckTime = DateTime.MinValue;
     private DateTime _lastVaresaSkillTime = DateTime.MinValue;
     private DateTime _lastLandingTime = DateTime.MinValue;
+    /// <summary>
+    /// 安娜丝塔夏赶路时是否由本逻辑持续按住冲刺键（用于跨路段跟踪按键状态）
+    /// </summary>
+    private bool _anastasyaSprintHeld;
 
     /// <summary>
     /// 夜魂条确实出现过的像素下限。取低值，只用于确认"本段疾冲的条已经画出来了"，
@@ -246,13 +250,20 @@ public partial class PathExecutor
         if (avatar.Name == AnastasyaName && state.PendingNewSegmentExitCheck)
         {
             state.PendingNewSegmentExitCheck = false;
-            if (avatar.IsActive(screen2)
-                && waypoint?.MoveMode != MoveModeEnum.Run.Code
-                && waypoint?.MoveMode != MoveModeEnum.Dash.Code
-                && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed)
+            var isRunDash = waypoint?.MoveMode == MoveModeEnum.Run.Code
+                || waypoint?.MoveMode == MoveModeEnum.Dash.Code;
+            if (!isRunDash)
             {
-                Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
-                await SimulateAnastasyaDismountAsync();
+                if (avatar.IsActive(screen2)
+                    && GetAnastasyaESkillIconState(screen2) == AnastasyaESkillIconState.Transformed)
+                {
+                    Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
+                    await SimulateAnastasyaDismountAsync();
+                }
+                else
+                {
+                    ReleaseAnastasyaSprint();
+                }
             }
         }
 
@@ -1176,12 +1187,14 @@ public partial class PathExecutor
                         && distance > PartyConfig.Distance
                         && !avatar.IsActive(screen2))
                     {
+                        ReleaseAnastasyaSprint();
                         await SwitchToHurryAvatarAsync(screen2, avatar, distance, num, ct);
                         return false;
                     }
 
                     if (!avatar.IsActive(screen2))
                     {
+                        ReleaseAnastasyaSprint();
                         state.FlyingState = false;
                         state.AnastasyaDistanceSamples.Clear();
                         state.AnastasyaMinDistanceSamples.Clear();
@@ -1197,6 +1210,7 @@ public partial class PathExecutor
                         {
                             if (PartyConfig.SwitchToWalkEnabled)
                             {
+                                ReleaseAnastasyaSprint();
                                 InputHub.ReleaseAll();
                                 var nextIdx = GetSwitchToWalkIndex();
                                 Logger.LogInformation("自动赶路：安娜丝塔夏接近节点，切人步行 {t}", nextIdx);
@@ -1215,6 +1229,7 @@ public partial class PathExecutor
                             }
                             else
                             {
+                                ReleaseAnastasyaSprint();
                                 state.PendingApproach = false;
                                 state.FlyingState = false;
                                 state.AnastasyaDistanceSamples.Clear();
@@ -1227,6 +1242,7 @@ public partial class PathExecutor
 
                     if (!isRunDash)
                     {
+                        ReleaseAnastasyaSprint();
                         state.FlyingState = false;
                         state.AnastasyaDistanceSamples.Clear();
                         state.AnastasyaMinDistanceSamples.Clear();
@@ -1246,11 +1262,20 @@ public partial class PathExecutor
                         {
                             Logger.LogWarning("自动赶路：安娜丝塔夏卡死，执行退出流程");
                             await HandleAnastasyaStuckAsync(state);
+                            return false;
                         }
 
-                        return false;
+                        // 上车期间由本逻辑持续按住冲刺键，直接跳过通用移动逻辑，避免 Run/Dash 重新切换冲刺键。
+                        if (!_anastasyaSprintHeld)
+                        {
+                            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
+                            _anastasyaSprintHeld = true;
+                        }
+
+                        return true;
                     }
 
+                    ReleaseAnastasyaSprint();
                     state.FlyingState = false;
                     state.AnastasyaDistanceSamples.Clear();
                     state.AnastasyaMinDistanceSamples.Clear();
@@ -1261,7 +1286,13 @@ public partial class PathExecutor
                         && (DateTime.UtcNow - _lastLandingTime).TotalSeconds >= AnastasyaStuckCooldownSeconds)
                     {
                         Logger.LogInformation("自动赶路：安娜丝塔夏启动赶路");
+                        // 通用移动逻辑可能已经按住冲刺键，先松开，确保上车后重新按住冲刺前有 150ms 间隔。
+                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                        _anastasyaSprintHeld = false;
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
+                        await Delay(AnastasyaSprintStartDelayMs, ct);
+                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
+                        _anastasyaSprintHeld = true;
                         return true;
                     }
 
@@ -1274,6 +1305,7 @@ public partial class PathExecutor
                     and not OperationCanceledException)
                 {
                     Logger.LogError(e, $"[{avatar.Name}] 赶路逻辑异常");
+                    ReleaseAnastasyaSprint();
                     state.FlyingState = false;
                     return false;
                 }
@@ -1321,6 +1353,7 @@ public partial class PathExecutor
     private const double AnastasyaStuckCooldownSeconds = 3;
     private const int AnastasyaESkillHoldMs = 500;
     private const int AnastasyaESkillTapIntervalMs = 50;
+    private const int AnastasyaSprintStartDelayMs = 150;
     private const int AnastasyaStuckExitDelayMs = 100;
     private const int AnastasyaStuckRetryDelayMs = 200;
     private const int AnastasyaStuckJumpCount = 4;
@@ -1646,11 +1679,22 @@ public partial class PathExecutor
     }
 
     /// <summary>
+    /// 松开安娜丝塔夏赶路时由本逻辑持续按住的冲刺键。
+    /// </summary>
+    private void ReleaseAnastasyaSprint()
+    {
+        if (!_anastasyaSprintHeld) return;
+        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        _anastasyaSprintHeld = false;
+    }
+
+    /// <summary>
     /// 安娜丝塔夏下车动作：松开全部按键后间隔 50ms 连点三次 E。
     /// </summary>
     private async Task SimulateAnastasyaDismountAsync()
     {
         InputHub.ReleaseAll();
+        _anastasyaSprintHeld = false;
         for (var i = 0; i < 3; i++)
         {
             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
