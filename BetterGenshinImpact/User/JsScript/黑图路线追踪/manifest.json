@@ -1,0 +1,9 @@
+{
+  "manifest_version": 1,
+  "name": "黑图路线追踪",
+  "version": "1.0.0",
+  "bgi_version": "0.68.0",
+  "description": "黑图跑图 API 调用示例。在自定义配置中选择路线后执行。标点前和结束时会批量清理当前场景的全部六角星，删除后无法恢复。到达后不自动交互。",
+  "settings_ui": "settings.json",
+  "main": "main.js"
+}

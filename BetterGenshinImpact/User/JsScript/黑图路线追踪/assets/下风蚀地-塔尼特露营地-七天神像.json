@@ -1,0 +1,36 @@
+{
+  "info": {
+    "name": "下风蚀地-塔尼特露营地-七天神像",
+    "description": "黑图开图测试。由下风蚀地传送锚点出发，依次经过北侧和西北侧六角星，前往塔尼特露营地七天神像。",
+    "bgi_version": "0.68.0",
+    "type": "collect",
+    "map_name": "Teyvat",
+    "map_match_method": "TemplateMatch"
+  },
+  "positions": [
+    {
+      "x": 5043.935,
+      "y": -1794.773,
+      "type": "teleport",
+      "move_mode": "dash"
+    },
+    {
+      "x": 5047.9513,
+      "y": -1683.9515,
+      "type": "path",
+      "move_mode": "dash"
+    },
+    {
+      "x": 5101.2916,
+      "y": -1584.8909,
+      "type": "path",
+      "move_mode": "dash"
+    },
+    {
+      "x": 5071.962,
+      "y": -1587.048,
+      "type": "target",
+      "move_mode": "dash"
+    }
+  ]
+}

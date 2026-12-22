@@ -750,8 +750,8 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             {
                 try
                 {
-                    var p = new TpTask(CancellationToken.None).GetPositionFromBigMap(MapTypes.Teyvat.ToString());
-                    _logger.LogInformation("大地图位置：{Position}", p);
+                    var reading = new TpTask(CancellationToken.None).GetBigMapCenterWithSource(MapTypes.Teyvat.ToString());
+                    _logger.LogInformation("大地图位置 {Position}，来源 {Source}", reading.Value, reading.SourceName);
                 }
                 catch (Exception e)
                 {

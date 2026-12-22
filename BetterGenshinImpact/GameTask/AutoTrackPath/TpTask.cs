@@ -8,6 +8,7 @@ using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
+using BetterGenshinImpact.GameTask.BlackMapNavigation;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -1631,7 +1632,7 @@ public class TpTask
         return Math.Max(displayTpPointZoomLevel, currentZoomLevel - MapPositionRecognitionRecoveryZoomStep);
     }
 
-    private static double GetDisplayTpPointZoomLevel(string mapName)
+    internal static double GetDisplayTpPointZoomLevel(string mapName)
     {
         return string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal)
             ? MoonCanonDisplayTpPointZoomLevel
@@ -2132,7 +2133,7 @@ public class TpTask
 
     private Point2f GetPositionFromBigMap(string mapName, Point2f expectedCenterPoint)
     {
-        return GetBigMapCenterPoint(mapName, expectedCenterPoint);
+        return GetBigMapCenterWithSource(mapName, expectedCenterPoint).Value;
     }
 
     public Point2f? GetPositionFromBigMapNullable(string mapName)
@@ -2147,72 +2148,85 @@ public class TpTask
         }
     }
 
-    public Rect GetBigMapRect(string mapName)
+    public Rect GetBigMapRect(string mapName) => GetBigMapRectWithSource(mapName).Value;
+
+    internal BigMapReading<Rect> GetBigMapRectWithSource(string mapName, bool allowLandmarks = true)
     {
-        var rect = new Rect();
-        NewRetry.Do(() =>
+        return NewRetry.Do(() =>
         {
-            // 判断是否在地图界面
             using var ra = CaptureToRectArea();
-            using var mapScaleButtonRa = ra.Find(GetQuickTeleportRecognitionObject("MapScaleButton", ra));
-            if (mapScaleButtonRa.IsExist())
-            {
-                try
-                {
-                    if (!TryGetBigMapRect(ra, mapName, out rect))
-                    {
-                        throw new RetryException("大地图范围识别失败");
-                    }
-                }
-                catch (Exception)
-                {
-                    rect = default; // 发生异常视为识别失败
-                }
+            using var button = ra.Find(GetQuickTeleportRecognitionObject("MapScaleButton", ra));
+            if (!button.IsExist()) throw new RetryException("当前不在地图界面");
 
-                if (rect == default)
-                {
-                    throw new RetryException("识别大地图位置失败");
-                }
-            }
-            else
-            {
-                throw new RetryException("当前不在地图界面");
-            }
+            Rect? background = TryGetBigMapRect(ra, mapName, out var rect) ? rect : null;
+            var reading = BigMapReading<Rect>.Resolve(mapName, background, allowLandmarks,
+                () => TryGetLandmarkGrid(ra, mapName)?.WorldRect(ra.Width, ra.Height));
+            if (reading == null) throw new RetryException("识别大地图位置失败");
+
+            LogMapReading("可视范围", reading.Value);
+            return reading.Value;
         }, TimeSpan.FromMilliseconds(BigMapRectRetryIntervalMs), 5);
-
-        if (rect == default)
-        {
-            throw new InvalidOperationException("多次重试后，识别大地图位置失败");
-        }
-
-        return rect;
     }
 
-    public Point2f GetBigMapCenterPoint(string mapName)
-    {
-        return GetBigMapCenterPoint(mapName, null);
-    }
+    public Point2f GetBigMapCenterPoint(string mapName) => GetBigMapCenterWithSource(mapName).Value;
 
-    private Point2f GetBigMapCenterPoint(string mapName, Point2f? expectedCenterPoint)
+    internal BigMapReading<Point2f> GetBigMapCenterWithSource(string mapName, Point2f? expectedCenterPoint = null)
     {
-        // 判断是否在地图界面
         using var ra = CaptureToRectArea();
-        using var mapScaleButtonRa = ra.Find(GetQuickTeleportRecognitionObject("MapScaleButton", ra));
-        if (mapScaleButtonRa.IsExist())
+        using var button = ra.Find(GetQuickTeleportRecognitionObject("MapScaleButton", ra));
+        if (!button.IsExist()) throw new InvalidOperationException("当前不在地图界面");
+
+        var background = GetBackgroundCenterOrNull(mapName, ra, expectedCenterPoint);
+        var reading = BigMapReading<Point2f>.Resolve(mapName, background, true,
+            () => TryGetLandmarkGrid(ra, mapName)?.WorldCenter(ra.Width, ra.Height));
+        if (reading == null) throw new MapPositionNotRecognizedException("大地图中心坐标未知");
+
+        LogMapReading("中心", reading.Value);
+        return reading.Value;
+    }
+
+    // 对照实验直接使用当前帧的背景结果，禁止把传送点网络的输出当作独立参考。
+    internal Point2f? GetBackgroundCenterOrNull(string mapName, ImageRegion frame, Point2f? expectedCenterPoint = null)
+    {
+        try
         {
-            var point = RecognizeBigMapCenterPoint(mapName, ra.CacheGreyMat, expectedCenterPoint);
-
-            if (point.IsEmpty())
-            {
-                throw new MapPositionNotRecognizedException("大地图特征点匹配识别位置失败");
-            }
-
-            return point;
+            var point = RecognizeBigMapCenterPoint(mapName, frame.CacheGreyMat, expectedCenterPoint);
+            return point.IsEmpty() || !float.IsFinite(point.X) || !float.IsFinite(point.Y) ? null : point;
         }
+        catch (MapPositionNotRecognizedException ex)
+        {
+            Logger.LogDebug("大地图背景特征定位失败，{Reason}", ex.Message);
+            return null;
+        }
+    }
+
+    private LandmarkGrid? TryGetLandmarkGrid(ImageRegion frame, string mapName)
+    {
+        // 滑块和图标必须取自背景匹配失败的同一帧，避免拖图期间把两次截图的坐标混用。
+        try
+        {
+            var zoom = GetBigMapZoomLevel(frame);
+            using var detector = new MapTargetDetector(new BlackMapNavigationConfig { MapStars = false, MapRipples = false });
+            var icons = detector.Detect(frame.CacheGreyMat, true, default, 0, locate: true);
+            var locator = LandmarkLocator.ForMap(mapName);
+            var grid = locator.EstimateGrid(icons, frame.Width, zoom, _tpConfig.MapScaleFactor, out var scale);
+            Logger.LogDebug("传送点网络备用定位，地图 {Map}，缩放 {Zoom:F2}，网络比例 {Scale:F4}，内点 {Count}，误差 {Rms:F2} px",
+                mapName, zoom, scale, grid?.LandmarkIds.Length ?? 0, grid?.ErrorPx);
+            return grid;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "大地图传送点网络备用定位失败");
+            return null;
+        }
+    }
+
+    private static void LogMapReading<T>(string kind, BigMapReading<T> reading) where T : struct
+    {
+        if (reading.Source == BigMapCoordinateSource.Landmarks)
+            Logger.LogInformation("大地图背景定位失败，{Kind}改用{Source}，{Value}", kind, reading.SourceName, reading.Value);
         else
-        {
-            throw new InvalidOperationException("当前不在地图界面");
-        }
+            Logger.LogDebug("大地图{Kind}来自{Source}，{Value}", kind, reading.SourceName, reading.Value);
     }
 
     private Point2f RecognizeBigMapCenterPoint(string mapName, Mat greyMat, Point2f? expectedCenterPoint = null)
@@ -3581,6 +3595,21 @@ public class TpTask
         var s = Bv.GetBigMapScale(region);
         // 1~6 的缩放等级
         return (-5 * s) + 6;
+    }
+}
+
+internal enum BigMapCoordinateSource { Background, Landmarks }
+
+// 来源随单次结果返回，避免在重试、并发调用或失败后读到上一次的来源。
+internal readonly record struct BigMapReading<T>(T Value, BigMapCoordinateSource Source) where T : struct
+{
+    public string SourceName => Source == BigMapCoordinateSource.Background ? "大地图背景特征" : "传送点网络";
+
+    public static BigMapReading<T>? Resolve(string mapName, T? background, bool allowLandmarks, Func<T?> landmarks)
+    {
+        if (background is T primary) return new(primary, BigMapCoordinateSource.Background);
+        if (!allowLandmarks || !Enum.IsDefined(typeof(MapTypes), mapName) || landmarks() is not T fallback) return null;
+        return new(fallback, BigMapCoordinateSource.Landmarks);
     }
 }
 

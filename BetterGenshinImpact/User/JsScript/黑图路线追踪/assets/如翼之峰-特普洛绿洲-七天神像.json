@@ -1,0 +1,36 @@
+{
+  "info": {
+    "name": "如翼之峰-特普洛绿洲-七天神像",
+    "description": "黑图开图测试。由特普洛绿洲传送锚点出发，依次经过西侧和东侧六角星，前往七天神像。",
+    "bgi_version": "0.68.0",
+    "type": "collect",
+    "map_name": "Teyvat",
+    "map_match_method": "TemplateMatch"
+  },
+  "positions": [
+    {
+      "x": 4015.731,
+      "y": 10028.34,
+      "type": "teleport",
+      "move_mode": "dash"
+    },
+    {
+      "x": 3873.6324,
+      "y": 10112.6069,
+      "type": "path",
+      "move_mode": "dash"
+    },
+    {
+      "x": 3837.9965,
+      "y": 10114.1733,
+      "type": "path",
+      "move_mode": "dash"
+    },
+    {
+      "x": 3817.643,
+      "y": 10093.02,
+      "type": "target",
+      "move_mode": "dash"
+    }
+  ]
+}

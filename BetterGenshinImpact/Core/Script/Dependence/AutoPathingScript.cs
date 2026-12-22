@@ -1,4 +1,7 @@
 using System;
+using System.IO;
+using BetterGenshinImpact.Core.Script.Utils;
+using BetterGenshinImpact.GameTask.BlackMapNavigation;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using System.Threading.Tasks;
@@ -53,6 +56,32 @@ public class AutoPathingScript
             TaskControl.Logger.LogDebug(e,"读取文件时发生错误");
             TaskControl.Logger.LogError("读取文件时发生错误: {Msg}",e.Message);
         }
+    }
+
+    /// <summary>
+    /// 从当前脚本目录读取黑图路线。到达普通终点或神像返回 true，神像无追踪选项时原地结束并返回 false。
+    /// 标点前仍会清理已有六角星，deleteStars 只控制结束清理。执行失败向脚本抛出异常。
+    /// </summary>
+    public async Task<bool> RunBlackMapFile(string path, bool deleteStars = true, bool drawResults = true)
+    {
+        var ct = CancellationContext.Instance.Cts.Token;
+        ct.ThrowIfCancellationRequested();
+        BlackMapRoute route;
+        try
+        {
+            var fullPath = ScriptUtils.NormalizePath(_rootPath, path);
+            var json = await File.ReadAllTextAsync(fullPath, ct);
+            route = BlackMapRoute.Parse(json);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // ClearScript 会展开内部异常。直接传递完整消息，保留路线和失败原因。
+            throw new InvalidDataException($"读取黑图路线「{path}」失败，{ex.Message}");
+        }
+
+        // 脚本已经持有独立任务锁，直接复用它的取消令牌，避免重复启动 TaskRunner。
+        var task = new BlackMapMarkingTask(route, Path.GetFileName(path), deleteStars, drawResults);
+        return await task.Start(ct);
     }
 
     /// <summary>
