@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
@@ -54,6 +55,10 @@ public class MapMaskTrigger : ITaskTrigger
     private sealed class ComputeWorkItem : IDisposable
     {
         public required string MapMatchingMethod { get; init; }
+        // 与入队的地图截图绑定的定位配置。
+        public BigMapPositioning Positioning { get; init; }
+        // 当前截图对应的滑块缩放等级。
+        public double? BigMapZoom { get; init; }
         public Mat? Mat { get; set; }
 
         public void Dispose()
@@ -110,7 +115,19 @@ public class MapMaskTrigger : ITaskTrigger
         try
         {
             var region = content.CaptureRectArea;
-            var inBigMapUi = content.CurrentGameUiCategory == GameUiCategory.BigMap || Bv.IsInBigMapUi(region);
+            var positioning = new BigMapPositioning(TaskContext.Instance().Config.TpConfig, _logger);
+            var inBigMapUi = content.CurrentGameUiCategory == GameUiCategory.BigMap;
+            double? zoom = null;
+            if (!inBigMapUi && positioning.Enabled)
+            {
+                // 仅设置按钮命中时仍可使用背景，标记滑块已查找，避免后台重复识别。
+                inBigMapUi = positioning.CheckMap(region, out zoom, allowSettingsOnly: true);
+                zoom ??= double.NaN;
+            }
+            else if (!inBigMapUi)
+            {
+                inBigMapUi = Bv.IsInBigMapUi(region);
+            }
             var mapMatchingMethod = TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod;
             Rect? miniMapViewport = null;
 
@@ -131,11 +148,13 @@ public class MapMaskTrigger : ITaskTrigger
 
                 if (_stableCount == 0)
                 {
-                    var greyMat = region.CacheGreyMat.Clone();
                     EnqueueBigMapCompute(new ComputeWorkItem
                     {
                         MapMatchingMethod = mapMatchingMethod,
-                        Mat = greyMat
+                        Positioning = positioning,
+                        // 克隆灰度图后没有原始捕获区域，入队前排除不支持网络定位的帧。
+                        BigMapZoom = positioning.CanUseLandmarks(region) ? zoom : double.NaN,
+                        Mat = region.CacheGreyMat.Clone()
                     });
                 }
             }
@@ -295,27 +314,61 @@ public class MapMaskTrigger : ITaskTrigger
         }
 
         var sceneMap = (SceneBaseMap)MapManager.GetMap(MapTypes.Teyvat, workItem.MapMatchingMethod);
-        var rect256 = BigMapTeyvat256Layer.GetInstance(sceneMap).GetBigMapRect(workItem.Mat, prevRect);
-        if (rect256 != default)
+        var positioning = workItem.Positioning;
+        var rect256 = ResolveViewport(sceneMap, positioning, workItem.Mat.Width, workItem.Mat.Height,
+            () => positioning.GetGrid(workItem.Mat, nameof(MapTypes.Teyvat), workItem.BigMapZoom ?? positioning.ReadZoom(workItem.Mat)),
+            () => BigMapTeyvat256Layer.GetInstance(sceneMap).GetBigMapRect(workItem.Mat, prevRect,
+                positioning.ErrorLimit(nameof(MapTypes.Teyvat))), out var rect2048);
+        // 默认模式遇到异常视口时仅清缓存。优先模式两种方法均失败时同步清除缓存和已发布的点位。
+        if (positioning.Enabled || rect256 != default)
         {
-            if (rect256 is { Width: < 50, Height: < 40 } || rect256 is { Width: > 3000, Height: > 1800 })
-            {
-                lock (_prevRectLock)
-                {
-                    _prevRect = default;
-                }
-                return;
-            }
-
+            bool skipPublish = !positioning.Enabled && IsAbnormalViewport(rect256, positioning, workItem.Mat.Width, workItem.Mat.Height);
             lock (_prevRectLock)
             {
-                _prevRect = rect256;
+                _prevRect = skipPublish ? default : rect256;
             }
+            if (skipPublish) return;
         }
 
-        const int s = TeyvatMap.BigMap256ScaleTo2048;
-        var rect2048 = new Rect(rect256.X * s, rect256.Y * s, rect256.Width * s, rect256.Height * s);
         PublishMapState(bigMapViewport: rect2048);
+    }
+
+    // 按 256 级图层尺寸排除异常视口。
+    private static bool IsAbnormalViewport(OpenCvSharp.Rect rect, BigMapPositioning positioning, int width, int height)
+    {
+        if (!positioning.Enabled)
+            return rect is { Width: < 50, Height: < 40 } or { Width: > 3000, Height: > 1800 };
+
+        // 两轴应等比缩放，允许底图取整和四角校验各自的误差。
+        return rect.Width is < 50 or > 3000 || rect.Height is < 40 or > 1800 ||
+               Math.Abs(rect.Width * (double)height - rect.Height * (double)width) > 11d * (width + height);
+    }
+
+    // 遮罩使用 2048 图层，原背景算法的局部搜索缓存使用 256 图层。
+    internal static OpenCvSharp.Rect ResolveViewport(ISceneMap map, BigMapPositioning positioning, int width, int height,
+        Func<LandmarkGrid?> landmarks, Func<OpenCvSharp.Rect> background, out Rect viewport)
+    {
+        const int s = TeyvatMap.BigMap256ScaleTo2048;
+        static OpenCvSharp.Rect To256(OpenCvSharp.Rect r) => new(r.X / s, r.Y / s, r.Width / s, r.Height / s);
+
+        // 优先模式在尝试备用方法前检查尺寸，均失败时返回零矩形。默认模式沿用发布前检查。
+        OpenCvSharp.Rect? Check(OpenCvSharp.Rect image)
+        {
+            if (image.Width <= 0 || image.Height <= 0) return null;
+            if (positioning.Enabled && IsAbnormalViewport(To256(image), positioning, width, height)) return null;
+            return image;
+        }
+
+        var image = positioning.Resolve<OpenCvSharp.Rect>(() =>
+        {
+            var rect = background();
+            return Check(new OpenCvSharp.Rect(rect.X * s, rect.Y * s, rect.Width * s, rect.Height * s));
+        }, () => landmarks() is { } grid
+            ? Check(map.ConvertGenshinMapCoordinatesToImageCoordinates(grid.WorldRect(width, height)))
+            : null) ?? default;
+
+        viewport = new Rect(image.X, image.Y, image.Width, image.Height);
+        return To256(image);
     }
 
     /// <summary>
