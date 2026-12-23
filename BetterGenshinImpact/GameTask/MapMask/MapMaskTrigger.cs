@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
@@ -54,6 +55,8 @@ public class MapMaskTrigger : ITaskTrigger
     private sealed class ComputeWorkItem : IDisposable
     {
         public required string MapMatchingMethod { get; init; }
+        public BigMapPositioning Positioning { get; init; }
+        public double? BigMapZoom { get; init; }
         public Mat? Mat { get; set; }
 
         public void Dispose()
@@ -131,11 +134,13 @@ public class MapMaskTrigger : ITaskTrigger
 
                 if (_stableCount == 0)
                 {
-                    var greyMat = region.CacheGreyMat.Clone();
+                    var positioning = new BigMapPositioning(TaskContext.Instance().Config.TpConfig, _logger);
                     EnqueueBigMapCompute(new ComputeWorkItem
                     {
                         MapMatchingMethod = mapMatchingMethod,
-                        Mat = greyMat
+                        Positioning = positioning,
+                        BigMapZoom = positioning.ReadZoom(region),
+                        Mat = region.CacheGreyMat.Clone()
                     });
                 }
             }
@@ -295,10 +300,14 @@ public class MapMaskTrigger : ITaskTrigger
         }
 
         var sceneMap = (SceneBaseMap)MapManager.GetMap(MapTypes.Teyvat, workItem.MapMatchingMethod);
-        var rect256 = BigMapTeyvat256Layer.GetInstance(sceneMap).GetBigMapRect(workItem.Mat, prevRect);
+        var positioning = workItem.Positioning;
+        var rect256 = ResolveViewport(sceneMap, positioning, workItem.Mat.Width, workItem.Mat.Height,
+            () => positioning.GetGrid(workItem.Mat, nameof(MapTypes.Teyvat), workItem.BigMapZoom),
+            () => BigMapTeyvat256Layer.GetInstance(sceneMap).GetBigMapRect(workItem.Mat, prevRect,
+                positioning.ErrorLimit(nameof(MapTypes.Teyvat))), out var rect2048);
         if (rect256 != default)
         {
-            if (rect256 is { Width: < 50, Height: < 40 } || rect256 is { Width: > 3000, Height: > 1800 })
+            if (IsAbnormalViewport(rect256))
             {
                 lock (_prevRectLock)
                 {
@@ -313,9 +322,39 @@ public class MapMaskTrigger : ITaskTrigger
             }
         }
 
-        const int s = TeyvatMap.BigMap256ScaleTo2048;
-        var rect2048 = new Rect(rect256.X * s, rect256.Y * s, rect256.Width * s, rect256.Height * s);
         PublishMapState(bigMapViewport: rect2048);
+    }
+
+    private static bool IsAbnormalViewport(OpenCvSharp.Rect rect) =>
+        rect is { Width: < 50, Height: < 40 } or { Width: > 3000, Height: > 1800 };
+
+    // 遮罩使用 2048 图层，原背景算法的局部搜索缓存使用 256 图层。
+    internal static OpenCvSharp.Rect ResolveViewport(ISceneMap map, BigMapPositioning positioning, int width, int height,
+        Func<LandmarkGrid?> landmarks, Func<OpenCvSharp.Rect> background, out Rect viewport)
+    {
+        const int s = TeyvatMap.BigMap256ScaleTo2048;
+        static OpenCvSharp.Rect To256(OpenCvSharp.Rect r) => new(r.X / s, r.Y / s, r.Width / s, r.Height / s);
+
+        // 在尝试备用方法前检查视口尺寸。均失败时保留异常矩形，让上层按原逻辑清空局部搜索缓存。
+        OpenCvSharp.Rect rejected = default;
+        OpenCvSharp.Rect? Check(OpenCvSharp.Rect image)
+        {
+            if (image.Width <= 0 || image.Height <= 0) return null;
+            if (!IsAbnormalViewport(To256(image))) return image;
+            rejected = image;
+            return null;
+        }
+
+        var image = positioning.Resolve<OpenCvSharp.Rect>(() =>
+        {
+            var rect = background();
+            return Check(new OpenCvSharp.Rect(rect.X * s, rect.Y * s, rect.Width * s, rect.Height * s));
+        }, () => landmarks() is { } grid
+            ? Check(map.ConvertGenshinMapCoordinatesToImageCoordinates(grid.WorldRect(width, height)))
+            : null) ?? rejected;
+
+        viewport = new Rect(image.X, image.Y, image.Width, image.Height);
+        return To256(image);
     }
 
     /// <summary>

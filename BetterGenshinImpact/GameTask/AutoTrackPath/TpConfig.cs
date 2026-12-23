@@ -6,11 +6,34 @@ using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 
 namespace BetterGenshinImpact.GameTask.AutoTrackPath;
 
+public enum BigMapPositioningMode
+{
+    OriginalOnly = 0,
+    OriginalFirst = 1,
+    LandmarkFirst = 2
+}
+
 public partial class TpConfig : ObservableValidator
 {
     public const int MinTeleportOperationDelayMilliseconds = 2;
     public const int MaxTeleportOperationDelayMilliseconds = 100;
     public const int DefaultTeleportOperationDelayMilliseconds = 20;
+
+    private BigMapPositioningMode? _bigMapPositioningMode;
+
+    public BigMapPositioningMode BigMapPositioningMode
+    {
+        get => _bigMapPositioningMode ?? BigMapPositioningMode.OriginalOnly;
+        set => SetProperty(ref _bigMapPositioningMode, Enum.IsDefined(value) ? value : BigMapPositioningMode.OriginalOnly);
+    }
+
+    // 仅迁移旧版开关。新旧字段并存时，无论读取顺序如何都以新字段为准。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreferBigMapLandmarks
+    {
+        get => false;
+        init => _bigMapPositioningMode ??= value ? BigMapPositioningMode.LandmarkFirst : BigMapPositioningMode.OriginalOnly;
+    }
 
     [ObservableProperty]
     private bool _mapZoomEnabled = true; // 地图缩放开关
