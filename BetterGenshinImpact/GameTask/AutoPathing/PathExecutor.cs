@@ -812,7 +812,7 @@ public partial class PathExecutor
              }
             var distance = Navigation.GetDistance(waypoint, position);
             Debug.WriteLine($"接近目标点中，距离为{distance}");
-            if (distance < PartyConfig.WaypointArriveDistance)
+            if (distance < GetArriveDistance(PartyConfig.WaypointArriveDistance, 4))
             {
                 Logger.LogDebug("到达路径点附近");
                 break;
@@ -1040,8 +1040,19 @@ public partial class PathExecutor
             await Delay(hurryFrameInterval, ct);
         }
 
+        // 到达判定可能先于 Run 切换行走，此时仍需松开冲刺键。
+        if (fastMode)
+        {
+            Simulation.SendInput.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        }
+
         // 抬起w键
         Simulation.SendInput.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+    }
+
+    private static double GetArriveDistance(double distance, double defaultDistance)
+    {
+        return double.IsFinite(distance) && distance > 0 ? distance : defaultDistance;
     }
 
     private async Task UseElementalSkill()
@@ -1100,7 +1111,7 @@ public partial class PathExecutor
             EndJudgment(screen);
 
             position = await GetPosition(screen, waypoint);
-            if (Navigation.GetDistance(waypoint, position) < PartyConfig.TargetArriveDistance)
+            if (Navigation.GetDistance(waypoint, position) < GetArriveDistance(PartyConfig.TargetArriveDistance, 2))
             {
                 Logger.LogDebug("已到达路径点");
                 break;

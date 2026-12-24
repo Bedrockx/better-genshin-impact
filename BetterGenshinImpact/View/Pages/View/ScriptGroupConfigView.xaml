@@ -741,7 +741,7 @@
                                     <ui:TextBlock Grid.Row="1"
                                                   Grid.Column="0"
                                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                  Text="自定义地图追踪各环节的等待时间（毫秒）与到达/冲刺距离（米），默认值均为原固定值"
+                                                  Text="自定义地图追踪各环节的等待时间（毫秒）与到达/冲刺距离（地图图像像素），默认值均为原固定值"
                                                   TextWrapping="Wrap" />
                                 </Grid>
                             </ui:CardExpander.Header>
@@ -838,7 +838,7 @@
                                     <ui:TextBlock Grid.Row="0"
                                                   Grid.Column="0"
                                                   FontTypography="Body"
-                                                  Text="途径点判定到达距离（米）"
+                                                  Text="途径点判定到达距离（地图图像像素）"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Grid.Row="1"
                                                   Grid.Column="0"
@@ -864,7 +864,7 @@
                                     <ui:TextBlock Grid.Row="0"
                                                   Grid.Column="0"
                                                   FontTypography="Body"
-                                                  Text="目标点判定到达距离（米）"
+                                                  Text="目标点判定到达距离（地图图像像素）"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Grid.Row="1"
                                                   Grid.Column="0"
@@ -890,7 +890,7 @@
                                     <ui:TextBlock Grid.Row="0"
                                                   Grid.Column="0"
                                                   FontTypography="Body"
-                                                  Text="run/dash模式切换行走距离（米）"
+                                                  Text="run/dash模式切换行走距离（地图图像像素）"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Grid.Row="1"
                                                   Grid.Column="0"
@@ -916,7 +916,7 @@
                                     <ui:TextBlock Grid.Row="0"
                                                   Grid.Column="0"
                                                   FontTypography="Body"
-                                                  Text="walk模式触发冲刺距离（米）"
+                                                  Text="walk模式触发冲刺距离（地图图像像素）"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Grid.Row="1"
                                                   Grid.Column="0"
