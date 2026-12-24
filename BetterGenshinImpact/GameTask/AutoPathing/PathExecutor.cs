@@ -165,6 +165,7 @@ public partial class PathExecutor
         InitializePathing(task);
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
+        var lastMarker = FindLastMapMarker(waypointsList);
 
         await Delay(100, ct);
         Navigation.WarmUp(task.Info.MapMatchMethod); // 提前加载地图特征点
@@ -217,7 +218,7 @@ public partial class PathExecutor
                             if (waypoint.UseMapMarker)
                             {
                                 var previous = CurWaypoint.Item1 > 0 ? waypoints[CurWaypoint.Item1 - 1] : null;
-                                await MoveByMapMarker(waypoint, previous);
+                                await MoveByMapMarker(waypoint, previous, ReferenceEquals(waypoint, lastMarker));
                             }
                             else if (waypoint.Type == WaypointType.Orientation.Code)
                             {
@@ -754,6 +755,10 @@ public partial class PathExecutor
         await Delay(500, ct);
     }
 
+    // 按整条路线的执行顺序选最后一个标记点，传送分段和同坐标节点都不单独收尾。
+    internal static WaypointForTrack? FindLastMapMarker(IEnumerable<IEnumerable<WaypointForTrack>> segments) =>
+        segments.SelectMany(segment => segment).LastOrDefault(point => point.UseMapMarker);
+
     // 方位点只转向，不代表角色落脚点。段长未知时不参与小地图倍率推断。
     internal static double GetMarkerWorldLength(WaypointForTrack waypoint, WaypointForTrack? previous) =>
         waypoint.MarkerFacingOnly || previous == null || previous.Type == WaypointType.Orientation.Code
@@ -761,7 +766,7 @@ public partial class PathExecutor
             : new Point2d(previous.GameX, previous.GameY).DistanceTo(new Point2d(waypoint.GameX, waypoint.GameY));
 
     // 单节点独占输入，退出时立即释放。定位失败直接向整条路线传播，不能重试清理。
-    private async Task MoveByMapMarker(WaypointForTrack waypoint, WaypointForTrack? previous)
+    private async Task MoveByMapMarker(WaypointForTrack waypoint, WaypointForTrack? previous, bool isLastMarker)
     {
         ct.ThrowIfCancellationRequested();
         var runtime = TaskContext.Instance().Runtime ?? throw new InvalidOperationException("游戏运行环境未绑定。");
@@ -787,6 +792,12 @@ public partial class PathExecutor
             navigation.CheckClearance(leg, destination, waypoint.MapMatchMethod, ct);
             await navigation.MoveAsync(leg, destination, ct, EndJudgment);
             MapMarkerNavigation.CheckBinding(runtime, ct);
+            // 重试时会重新追踪；只在本次到达或朝向成功后停止，不在失败或取消时补操作。
+            if (isLastMarker)
+            {
+                await navigation.StopTrackingAsync(leg, destination, ct);
+                MapMarkerNavigation.CheckBinding(runtime, ct);
+            }
             if (leg.FacingOnly)
             {
                 await Delay(500, ct);
