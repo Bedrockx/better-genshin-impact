@@ -78,6 +78,11 @@ public static class CombatScriptExecutor
                 logger.LogWarning("简易策略脚本执行时出现重试异常，原因：{Msg}，重试中...", e.Message);
                 throw;
             }
+            catch (Exception e) when (combatScenes.PathingToken.Value.HasValue && ct.IsCancellationRequested
+                                      && e is OperationCanceledException or NormalEndException)
+            {
+                throw;
+            }
             catch (Exception e)
             {
                 logger.LogError(e, "执行简易策略脚本时发生错误！");
