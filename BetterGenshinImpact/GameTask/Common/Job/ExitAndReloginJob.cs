@@ -23,6 +23,7 @@ public class ExitAndReloginJob
 
     public async Task Start(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         Logger.LogInformation("退出至登录页面");
         SystemControl.FocusWindow(TaskContext.Instance().GameHandle);
 
@@ -52,8 +53,11 @@ public class ExitAndReloginJob
                 // 接收当前截图作为参数
                 screen.Find(RecognitionAssets.Get("AutoWood", "Confirm", screen), ra =>
                 {
-                    ra.Click();
-                    ra.Dispose();
+                    using (ra)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        ra.Click();
+                    }
                 });
             },
             ct,
@@ -62,13 +66,18 @@ public class ExitAndReloginJob
         );
         await Delay(1000, ct);
 
-        //============== 重新登录流程 ==============
+        await LoginAsync(ct);
+    }
+
+    /// <summary>从登录界面进入游戏，保留第三方登录处理。</summary>
+    public async Task LoginAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         Logger.LogInformation("点击登录");
         _login3rdParty.RefreshAvailabled();
         if (_login3rdParty is { Type: Login3rdParty.The3rdPartyType.Bilibili, IsAvailabled: true })
         {
-            // await Delay(1, ct);
-            Thread.Sleep(100);
+            await Task.Delay(100, ct);
             _login3rdParty.Login(ct);
             Logger.LogInformation("退出重登启用 B 服模式");
         }

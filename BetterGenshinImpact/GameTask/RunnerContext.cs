@@ -1,11 +1,12 @@
 ﻿using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Suspend;
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.Infrastructure.NetworkRecovery;
 using BetterGenshinImpact.Model;
 using Microsoft.Extensions.Logging;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
@@ -31,9 +32,17 @@ public class RunnerContext : Singleton<RunnerContext>
     public TaskProgress.TaskProgress? taskProgress  { get; set; }
     
     /// <summary>
-    /// 暂停逻辑
+    /// 输入循环读取当前执行流的暂停状态。写入只影响手动暂停，不改变网络恢复状态。
     /// </summary>
-    public bool IsSuspend { get; set; }
+    public bool IsSuspend
+    {
+        get => Volatile.Read(ref InputPauseCoordinator)?.IsPaused ?? IsManuallyPaused;
+        set => IsManuallyPaused = value;
+    }
+
+    // 协调器直接读取手动标志，避免回调 IsSuspend。服务创建前只使用手动状态。
+    internal volatile bool IsManuallyPaused;
+    internal IPauseCoordinator? InputPauseCoordinator;
 
     /// <summary>
     /// 优先执行配置组
@@ -42,7 +51,7 @@ public class RunnerContext : Singleton<RunnerContext>
     /// <summary>
     /// 暂停实现
     /// </summary>
-    public Dictionary<string, ISuspendable> SuspendableDictionary = new();
+    public readonly ConcurrentDictionary<string, ISuspendable> SuspendableDictionary = new();
     
     /// <summary>
     /// 是否正在自动领取派遣任务
@@ -60,7 +69,11 @@ public class RunnerContext : Singleton<RunnerContext>
     /// 实时触发器暂停计数（沿用"暂停自动拾取"的名称），大于0时全部实时触发器暂停，等于0时不限制。
     /// 由 TaskTriggerDispatcher 在每帧开始时检查，暂停期间不调用任何触发器的 OnCapture，截图、遮罩跟随等照常。
     /// </summary>
-    public int AutoPickTriggerStopCount { get; private set; } = 0;
+    public int AutoPickTriggerStopCount => _autoPickStopCount + (TriggersPausedByCoordinator ? 1 : 0);
+
+    private int _autoPickStopCount;
+    // 协调器有独立的暂停份额，任务内部的配对恢复只操作自己的计数。
+    internal volatile bool TriggersPausedByCoordinator;
 
 
 
@@ -145,7 +158,7 @@ public class RunnerContext : Singleton<RunnerContext>
         IsSuspend = false;
         isAutoFetchDispatch = false;
         SuspendableDictionary.Clear();
-        AutoPickTriggerStopCount = 0;
+        _autoPickStopCount = 0;
         taskProgress = null;
         IsPreExecution = false;
     }
@@ -155,7 +168,7 @@ public class RunnerContext : Singleton<RunnerContext>
     /// </summary>
     public void StopAutoPick(int time = -1)
     {
-        AutoPickTriggerStopCount++;
+        _autoPickStopCount++;
         Logger.LogInformation("暂停自动拾取拾取:"+AutoPickTriggerStopCount);
         ResumeAutoPick(time);
     }
@@ -176,9 +189,9 @@ public class RunnerContext : Singleton<RunnerContext>
        
         if (time <= 0)
         {
-            if (AutoPickTriggerStopCount>0)
+            if (_autoPickStopCount > 0)
             {
-                AutoPickTriggerStopCount--;
+                _autoPickStopCount--;
                 Logger.LogInformation("恢复自动拾取:"+AutoPickTriggerStopCount);
             }
         }
@@ -188,7 +201,7 @@ public class RunnerContext : Singleton<RunnerContext>
             {
                 while (time>0)
                 {
-                    if (AutoPickTriggerStopCount == 0)
+                    if (_autoPickStopCount == 0)
                     {
                         return;
                     }
@@ -209,7 +222,7 @@ public class RunnerContext : Singleton<RunnerContext>
     {
         try
         {
-            AutoPickTriggerStopCount++;
+            _autoPickStopCount++;
             await taskFactory();
         }
         finally
