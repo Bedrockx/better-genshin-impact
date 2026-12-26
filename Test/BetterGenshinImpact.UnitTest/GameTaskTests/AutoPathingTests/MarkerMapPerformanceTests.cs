@@ -40,6 +40,41 @@ public class MarkerMapPerformanceTests
         else Assert.Empty(waits);
     }
 
+    [Theory]
+    [InlineData(577, 373)]
+    [InlineData(579, 371)]
+    [InlineData(949, 1)]
+    [InlineData(950, 0)]
+    [InlineData(1072, 0)]
+    public async Task StopOpeningOnlyWaitsForRemainingAnimation(int elapsed, int expected)
+    {
+        var waits = new List<int>();
+        await MapMarkerNavigation.WaitForStopOpeningAsync(elapsed, (ms, _) =>
+        {
+            waits.Add(ms);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        if (expected == 0) Assert.Empty(waits);
+        else Assert.Equal(expected, Assert.Single(waits));
+    }
+
+    [Fact]
+    public async Task StopOpeningHonorsCancellationBeforeAndDuringWait()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MapMarkerNavigation.WaitForStopOpeningAsync(1072, (_, _) => throw new InvalidOperationException(),
+                new CancellationToken(true)));
+
+        using var cancel = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MapMarkerNavigation.WaitForStopOpeningAsync(579, (_, token) =>
+            {
+                Assert.Equal(cancel.Token, token);
+                cancel.Cancel();
+                return Task.CompletedTask;
+            }, cancel.Token));
+    }
+
     [Fact]
     public async Task CancelledZoomDoesNotSendInput()
     {
