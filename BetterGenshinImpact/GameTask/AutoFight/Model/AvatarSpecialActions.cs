@@ -1391,40 +1391,59 @@ public static class AvatarSpecialAction
             WaitForMizukiInput(ct);
             InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
 
-            if (config.PaimonEndCheckEnabled)
+            var checkPaimon = config.PaimonEndCheckEnabled;
+            Sleep(checkPaimon ? config.PaimonEndCheckDelayMs : config.DetectDelayTime, ct);
+
+            // 暂停前的编队画面可能已失效。恢复后只重读画面，不重复打开编队或发送 X。
+            bool ReadCurrentResult()
             {
-                Sleep(config.PaimonEndCheckDelayMs, ct);
-                using var paimonCapture = CaptureToRectArea();
-                if (Bv.IsInMainUi(paimonCapture))
+                while (true)
+                {
+                    WaitForMizukiInput(ct);
+                    bool finished;
+                    using (var capture = CaptureToRectArea())
+                    {
+                        if (checkPaimon)
+                        {
+                            finished = !Bv.IsInMainUi(capture);
+                        }
+                        else
+                        {
+                            var progressColor = capture.SrcMat.At<Vec3b>(50, 790);
+                            var whiteTile = capture.SrcMat.At<Vec3b>(50, 768);
+                            finished = IsMizukiWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
+                                       IsMizukiYellow(progressColor.Item2, progressColor.Item1, progressColor.Item0);
+                        }
+                    }
+
+                    ct.ThrowIfCancellationRequested();
+                    if (!RunnerContext.Instance.IsSuspend) return finished;
+                }
+            }
+
+            var fightFinished = ReadCurrentResult();
+            if (checkPaimon)
+            {
+                if (!fightFinished)
                 {
                     // L 未打开编队界面，按 X 取消本次检查。
-                    WaitForMizukiInput(ct);
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
                     return false;
                 }
 
                 // 派蒙头像消失即表示编队界面已成功打开；按要求不再等待后续黄条检测，
                 // 直接结束梦见月当前特化动作。先关闭编队界面，避免 finally 中按 E 时仍停留在菜单内。
-                WaitForMizukiInput(ct);
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 Logger.LogInformation("梦见月瑞希特化：派蒙头像消失，直接退出当前特化");
                 return true;
             }
 
-            Sleep(config.DetectDelayTime, ct);
-
-            using var finishCapture = CaptureToRectArea();
-            var progressColor = finishCapture.SrcMat.At<Vec3b>(50, 790);
-            var whiteTile = finishCapture.SrcMat.At<Vec3b>(50, 768);
-            WaitForMizukiInput(ct);
             InputHub.Foreground.SimulateAction(GIActions.Drop);
-
-            var fightFinished = IsMizukiWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
-                                IsMizukiYellow(progressColor.Item2, progressColor.Item1, progressColor.Item0);
+            ct.ThrowIfCancellationRequested();
+            if (RunnerContext.Instance.IsSuspend) fightFinished = ReadCurrentResult();
             if (fightFinished)
             {
                 // 关闭编队界面，但只通知当前特化退出，不结束整个战斗任务。
-                WaitForMizukiInput(ct);
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 Logger.LogInformation("梦见月瑞希特化：本地检测到战斗结束，退出当前特化");
             }
