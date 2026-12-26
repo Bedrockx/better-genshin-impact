@@ -81,7 +81,7 @@ internal sealed class TeleportConfirmExecutor
 
         public TransitionStatus? Observe(long now, bool hasMapUi, bool loadingScreen, double lumDelta, bool inMainUi)
         {
-            if (!inMainUi && (loadingScreen || lumDelta >= 20.0))
+            if (!hasMapUi && !inMainUi && (loadingScreen || lumDelta >= 20.0))
             {
                 return TransitionStatus.TransitionObserved;
             }
@@ -389,7 +389,8 @@ internal sealed class TeleportConfirmExecutor
             Math.Max(_delays.WhitePanelDismissDelayMs + 160, 420));
     }
 
-    internal async Task WaitForMapOverlayDismissalAsync(int initialWaitMs, int timeoutMs, bool checkTeleportButton = false)
+    internal async Task WaitForMapOverlayDismissalAsync(int initialWaitMs, int timeoutMs,
+        bool checkTeleportButton = false, Action<ImageRegion>? onDismissed = null)
     {
         var sw = Stopwatch.StartNew();
         await PreciseDelayHelper.DelayAsync(_runtime, initialWaitMs, _ct);
@@ -406,9 +407,12 @@ internal sealed class TeleportConfirmExecutor
                 using var whiteClose = ra.Find(_assets.MapCloseButtonWhiteRo);
                 using var mapClose = ra.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", ra));
                 using var tpBtn = checkTeleportButton ? ra.Find(_assets.TeleportButtonRo) : null;
-                if (!whiteClose.IsExist() && mapClose.IsExist() && tpBtn?.IsExist() != true
-                    && sw.ElapsedMilliseconds >= _delays.WhitePanelDismissDelayMs)
+                using var settings = onDismissed is not null && !mapClose.IsExist()
+                    ? ra.Find(RecognitionAssets.Get("QuickTeleport", "MapSettingsButton", ra)) : null;
+                if (!whiteClose.IsExist() && (mapClose.IsExist() || settings?.IsExist() == true)
+                    && tpBtn?.IsExist() != true && sw.ElapsedMilliseconds >= _delays.WhitePanelDismissDelayMs)
                 {
+                    onDismissed?.Invoke(ra);
                     return;
                 }
             }
@@ -662,7 +666,8 @@ internal sealed class TeleportConfirmExecutor
                 using var found = ra.Find(_assets.TeleportButtonRo);
                 bool buttonVisible = found.IsExist();
                 using var scaleButton = buttonVisible ? null : ra.Find(_assets.MapScaleButtonRo);
-                bool hasMapUi = buttonVisible || scaleButton?.IsExist() == true;
+                // 弹层收放也会改变中心亮度，地图控件仍在时不能据此确认已传送。
+                bool hasMapUi = buttonVisible || scaleButton?.IsExist() == true || Bv.IsInBigMapUi(ra);
                 bool loading = !hasMapUi && TeleportLoadingDetector.IsLoadingScreen(ra.SrcMat, scale);
                 // 普通关图也可能让亮度跳变。已经到主界面的帧不能用该跳变证明传送。
                 bool inMainUi = !hasMapUi && (loading || lumDelta >= 20.0) && Bv.IsInMainUi(ra);
@@ -776,7 +781,6 @@ internal sealed class TeleportConfirmExecutor
 
                 if (Bv.IsInMainUi(capture))
                 {
-                    _logger.LogInformation("传送完成，返回主界面");
                     _ct.ThrowIfCancellationRequested();
                     return;
                 }
@@ -867,7 +871,7 @@ internal sealed class TeleportConfirmExecutor
 
         async Task<OptionCandidate> ClickAsync(ImageRegion frame, OptionCandidate candidate)
         {
-            _logger.LogInformation("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
+            _logger.LogDebug("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
             using var clickRa = frame.DeriveCrop(candidate.ClickRect);
             await FastInputHelper.FastClickRegionAsync(
                 _runtime, clickRa, preDownMs: preDownMs ?? _delays.OptionListClickPreDownMs,

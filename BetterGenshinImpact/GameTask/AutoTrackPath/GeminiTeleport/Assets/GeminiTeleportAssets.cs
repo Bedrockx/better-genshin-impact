@@ -117,6 +117,19 @@ internal sealed class GeminiTeleportAssets
     public RecognitionObject MapUndergroundToGroundButtonRo { get; }
     public RecognitionObject MapUndergroundSwitchButtonRo { get; }
 
+    // 点选前已存在的详情面板也有传送按钮，不能将它当作本次点击产生的结果。
+    internal bool HasOpenPanel(ImageRegion frame)
+    {
+        using var close = frame.Find(MapCloseButtonWhiteRo);
+        if (close.IsExist())
+        {
+            return true;
+        }
+
+        using var teleport = frame.Find(TeleportButtonRo);
+        return teleport.IsExist();
+    }
+
     public Rect MapChooseIconRoi => _publicAssets.MapChooseIconRoi;
     public IReadOnlyList<RecognitionObject> MapChooseIconRoList => _publicAssets.MapChooseIconRoList;
     public IReadOnlyList<Mat> MapChooseIconGreyMatList => _publicAssets.MapChooseIconGreyMatList;

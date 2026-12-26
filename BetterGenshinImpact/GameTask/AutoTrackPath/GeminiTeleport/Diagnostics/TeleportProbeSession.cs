@@ -6,15 +6,13 @@ using System.Diagnostics;
 namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>
-/// Debug 调试日志会话记录器：
-/// 当 <c>DebugProbeMode == false</c> 时所有操作直接短路、零分配；
-/// 开启时仅在传送结束时输出一行 <c>[GeminiProbe]</c> 日志汇总，不执行任何文件写盘。
+/// 完成时记录本次传送的初始定位来源和总耗时，分阶段明细遵循宿主 Debug 日志级别。
 /// </summary>
 internal sealed class TeleportProbeSession
 {
     private readonly bool _enabled;
     private readonly ILogger _logger;
-    private readonly Stopwatch? _totalSw;
+    private readonly Stopwatch _totalSw = Stopwatch.StartNew();
     private readonly string _mapName;
 
     private string? _positionSource;
@@ -29,17 +27,11 @@ internal sealed class TeleportProbeSession
     private bool _hasSwitchArea;
     private long _actionEndTicks;
 
-    public bool Enabled => _enabled;
-
-    public TeleportProbeSession(bool enabled, ILogger logger, string mapName)
+    public TeleportProbeSession(ILogger logger, string mapName)
     {
-        _enabled = enabled;
+        _enabled = logger.IsEnabled(LogLevel.Debug);
         _logger = logger;
         _mapName = mapName;
-        if (enabled)
-        {
-            _totalSw = Stopwatch.StartNew();
-        }
     }
 
     public void SetInitialAreaInfo(BottomRightAreaResult area)
@@ -61,7 +53,7 @@ internal sealed class TeleportProbeSession
 
     public void MarkBigMapReady()
     {
-        if (_enabled && _totalSw is not null)
+        if (_enabled)
         {
             _bigMapReadyTicks = _totalSw.ElapsedTicks;
         }
@@ -69,7 +61,7 @@ internal sealed class TeleportProbeSession
 
     public void MarkLocated()
     {
-        if (_enabled && _totalSw is not null)
+        if (_enabled)
         {
             _locatedTicks = _totalSw.ElapsedTicks;
         }
@@ -77,11 +69,6 @@ internal sealed class TeleportProbeSession
 
     public void SetPositionInfo(string source, double? miniMapElapsedMs = null)
     {
-        if (!_enabled)
-        {
-            return;
-        }
-
         _positionSource = source;
         _miniMapElapsedMs = miniMapElapsedMs;
     }
@@ -126,7 +113,7 @@ internal sealed class TeleportProbeSession
 
     public void MarkActionCompleted()
     {
-        if (_enabled && _totalSw is not null)
+        if (_enabled)
         {
             _actionEndTicks = _totalSw.ElapsedTicks;
         }
@@ -134,12 +121,18 @@ internal sealed class TeleportProbeSession
 
     public void CompleteAndLog(bool success)
     {
-        if (!_enabled || _totalSw is null)
+        double totalMs = _totalSw.Elapsed.TotalMilliseconds;
+        if (success)
+        {
+            _logger.LogInformation("传送完成，返回主界面（基米传送，地图 {Map}，初始定位 {Source}，耗时 {Ms:0}ms）",
+                _mapName, _positionSource ?? "Unknown", totalMs);
+        }
+
+        if (!_enabled)
         {
             return;
         }
 
-        double totalMs = _totalSw.Elapsed.TotalMilliseconds;
         double openMs = _bigMapReadyTicks > 0
             ? _bigMapReadyTicks * 1000.0 / Stopwatch.Frequency
             : 0;
@@ -155,7 +148,7 @@ internal sealed class TeleportProbeSession
             : $"{_zoomMethods.Count}({string.Join("+", _zoomMethods)})";
 
         string miniMs = _miniMapElapsedMs is double mm ? $"{mm:0}ms" : "-";
-        _logger.LogInformation(
+        _logger.LogDebug(
             "[GeminiProbe] map={Map} area={Area} open={Open:0}ms locate={Locate:0}ms pos={Pos}({MiniMs}) plan={Plan}(est={Est:0}ms) zoom={Zoom} drag={Drag} switch={Switch} action={Action:0}ms total={Total:0}ms ok={Ok}",
             _mapName,
             _initialAreaSummary ?? "-",

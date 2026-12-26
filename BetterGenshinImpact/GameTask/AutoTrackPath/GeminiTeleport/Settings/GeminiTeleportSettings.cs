@@ -40,9 +40,6 @@ internal sealed class GeminiTeleportSettings(TpConfig config)
     /// <summary>使用聊天框、点击小地图和打开地图键的组合动作快速打开大地图，默认关闭。</summary>
     public bool UseFastOpenMap { get; init; } = false;
 
-    /// <summary>Debug 日志模式开关：开启后在每次传送结束时于日志输出 [GeminiProbe] 耗时与路径摘要，不写入本地探测文件。</summary>
-    public bool DebugProbeMode { get; init; } = true;
-
     public double CostSwitchAreaMs { get; init; } = 595d;
     public double CostZoomSliderBaseMs { get; init; } = 280d;
     public double CostZoomWheelBaseMs { get; init; } = 80d;
