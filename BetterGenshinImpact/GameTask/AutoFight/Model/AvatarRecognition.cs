@@ -411,9 +411,11 @@ public static class AvatarRecognition
     /// </summary>
     /// <param name="ct">取消令牌</param>
     /// <param name="isFightEnd">战斗是否已结束（外部标志，为 true 时退出循环）</param>
+    /// <param name="requestFightEnd">通知本场战斗正常结束，宿主控制结束时不传</param>
     public static async Task ContinuousTargetingLoopAsync(
         CancellationToken ct,
-        Func<bool>? isFightEnd = null)
+        Func<bool>? isFightEnd = null,
+        Action? requestFightEnd = null)
     {
         var dpi = TaskContext.Instance().DpiScale;
         var visConfig = GetVisualRecognitionConfig();
@@ -421,7 +423,9 @@ public static class AvatarRecognition
         var drawResults = visConfig.DrawRecognitionResults;
         var lockLostWaitTime = visConfig.LockLostWaitTime;
         var endFightWhenNoTargetSeconds = visConfig.EndFightWhenNoTargetSeconds;  // 无目标自动结束战斗（秒），0 不生效
-        DateTime? lastSeenTargetTime = null;  // 最后找到目标（血条或伤害数字）的时间（null = 从未找到）
+        DateTime? lastSeenTargetTime = null;  // 可用于视角追踪的普通血条或伤害数字
+        DateTime? lastDetectionTime = null;
+        TimeSpan? noTargetDuration = null;  // 首次见到目标后才开始累计
         // 取自截图区域，收尾清理时截图已释放，所以单独保存
         IMaskWindowDrawingBoard drawingBoard = NullMaskWindowDrawingBoard.Instance;
 
@@ -429,8 +433,13 @@ public static class AvatarRecognition
         {
             while (!ct.IsCancellationRequested && !(isFightEnd?.Invoke() ?? false))
             {
-                // 快速路径：排他计数 > 0 时跳过本轮，避免不必要的截图开销
-                if (Volatile.Read(ref _skipSeekCount) > 0)
+                // 只有完成检测的帧才写回时间。独占、非战斗界面等跳帧后，恢复首帧不计暂停时间。
+                var previousDetection = lastDetectionTime;
+                lastDetectionTime = null;
+
+                // 独占操作或启用无目标结束时的快捷键暂停均跳过本轮，恢复首帧不累计暂停时间。
+                if (Volatile.Read(ref _skipSeekCount) > 0 ||
+                    (requestFightEnd != null && endFightWhenNoTargetSeconds > 0 && RunnerContext.Instance.IsSuspend))
                 {
                     await Task.Delay(frameIntervalMs, ct);
                     continue;
@@ -457,9 +466,7 @@ public static class AvatarRecognition
 
                     bool hasLegendaryBar = valid.Any(b => IsLegendaryBar(b.x, b.y));
 
-                    // 传奇血条（固定位置大血条）存在视为战斗进行中，刷新"目标最后可见时间"，
-                    // 避免"无目标自动结束战斗"在传奇血条仍可见时误触发
-                    if (hasLegendaryBar) lastSeenTargetTime = DateTime.UtcNow;
+                    bool targetVisible = valid.Count > 0;
 
                     // 2. 血条追踪：存在有效普通血条且无传奇时，朝最近血条方向移动鼠标
                     if (valid.Count > 0 && !hasLegendaryBar)
@@ -498,6 +505,7 @@ public static class AvatarRecognition
                         var damageResult = FindDamageNumber(capture);
                         if (damageResult.HasValue)
                         {
+                            targetVisible = true;
                             var (dcx, dcy, _, dx, dy, dw, dh) = damageResult.Value;
                             lastSeenTargetTime = DateTime.UtcNow;
                             var offsetX = dcx - preAimX;
@@ -534,18 +542,27 @@ public static class AvatarRecognition
                         }
                     }
 
-                    // 5. 无目标自动结束战斗：连续 endFightWhenNoTargetSeconds 秒未检测到敌人血条或伤害数字时主动结束
-                    // 仅在曾识别到目标后开始计时（lastSeenTargetTime.HasValue），避免战斗刚开打、尚未识别到目标时误结束
-                    if (endFightWhenNoTargetSeconds > 0 && lastSeenTargetTime.HasValue &&
-                        (DateTime.UtcNow - lastSeenTargetTime.Value).TotalSeconds >= endFightWhenNoTargetSeconds)
+                    // 5. 仅在本场允许自行结束且曾经识别到目标时计时，不影响脱锁旋转。
+                    if (requestFightEnd != null && endFightWhenNoTargetSeconds > 0)
                     {
-                        if (!AutoFightTask.NoTargetEndRequested)
+                        var now = DateTime.UtcNow;
+                        lastDetectionTime = now;
+                        if (targetVisible)
+                        {
+                            noTargetDuration = TimeSpan.Zero;
+                        }
+                        else if (previousDetection.HasValue && noTargetDuration.HasValue)
+                        {
+                            noTargetDuration += now - previousDetection.Value;
+                        }
+
+                        if (noTargetDuration?.TotalSeconds >= endFightWhenNoTargetSeconds)
                         {
                             Logger.LogInformation("持续索敌：连续{Seconds}秒未检测到敌人血条或伤害数字，主动结束战斗",
                                 endFightWhenNoTargetSeconds);
+                            requestFightEnd();
+                            break;
                         }
-                        AutoFightTask.NoTargetEndRequested = true;
-                        break;
                     }
 
                     // 提交叠加层

@@ -101,22 +101,29 @@ public class AutoComboRunTask : ISoloTask
         var snapshot = new SnapshotVisitor();
         tree.AddVisitor(snapshot);
 
+        var noTargetEndRequested = false;
         // 复用自动战斗配置的持续索敌开关：与 Tick 循环并发运行
         // 使用独立的 CancellationTokenSource，暂停/结束时先停索敌并等待其清理
         using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? targetingTask = null;
-        if (TaskContext.Instance().Config.AutoFightConfig.EnableCombatTargeting)
+        if (_param.EnableCombatTargeting)
         {
             targetingTask = Task.Run(async () =>
             {
                 try
                 {
-                    await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => false);
+                    AvatarRecognition.SetCurrentAutoFightParam(_param);
+                    await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => false,
+                        _param.FightFinishDetectEnabled ? () => Volatile.Write(ref noTargetEndRequested, true) : null);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception e)
                 {
                     Logger.LogError(e, "持续索敌循环异常");
+                }
+                finally
+                {
+                    AvatarRecognition.ClearCurrentAutoFightParam();
                 }
             }, targetingCts.Token);
         }
@@ -149,6 +156,8 @@ public class AutoComboRunTask : ISoloTask
 
             while (!ct.IsCancellationRequested)
             {
+                if (Volatile.Read(ref noTargetEndRequested))
+                    throw new NormalEndException("战斗结束");
                 await tree.Tick();
 
                 var vm = AutoComboTreeViewModel.Instance;
