@@ -781,7 +781,6 @@ internal sealed class TeleportConfirmExecutor
 
                 if (Bv.IsInMainUi(capture))
                 {
-                    _logger.LogInformation("传送完成，返回主界面");
                     _ct.ThrowIfCancellationRequested();
                     return;
                 }
@@ -872,7 +871,7 @@ internal sealed class TeleportConfirmExecutor
 
         async Task<OptionCandidate> ClickAsync(ImageRegion frame, OptionCandidate candidate)
         {
-            _logger.LogInformation("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
+            _logger.LogDebug("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
             using var clickRa = frame.DeriveCrop(candidate.ClickRect);
             await FastInputHelper.FastClickRegionAsync(
                 _runtime, clickRa, preDownMs: preDownMs ?? _delays.OptionListClickPreDownMs,

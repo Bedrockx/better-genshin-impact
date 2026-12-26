@@ -102,7 +102,7 @@ internal sealed class AreaSwitchExecutor
         if (hit.Springboard is Rect mondstadt)
         {
             usedMondstadtSpringboard = true;
-            _logger.LogInformation("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
+            _logger.LogDebug("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
             var (springboardTick, _) = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height);
             await EnsurePostSwitchReadyAsync(new AreaSwitchResult(0, springboardTick, AreaSwitchKind.IndependentToTeyvat),
                 _delays.CrossMapDirectClickOrLocateReadyAfterClickMs);
@@ -111,7 +111,7 @@ internal sealed class AreaSwitchExecutor
             hit = await FindDrawerAreaAsync(areaName, resetSelectedMoonCanon: false);
         }
 
-        _logger.LogInformation(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
+        _logger.LogDebug(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
         // 霜月已有独立的长动画和地区校验。其余固定中心跨图复用抽屉关闭帧。
         var (clickDownTick, area) = await ClickDrawerAreaAsync(hit.Rect, hit.Width, hit.Height,
             isMoonCanon ? null : fixedCenterMap);
@@ -353,7 +353,7 @@ internal sealed class AreaSwitchExecutor
 
             if (!hudReady || !areaReady)
             {
-                _logger.LogInformation(
+                _logger.LogDebug(
                     "[GeminiSwitch] 检测到霜月未稳定就绪（第 {Poll}/{Total} 次, hud={Hud}），等待首次切换长加载动画结束",
                     i + 1, entryConfirmPolls, hudReady);
                 await WaitForMoonCanonAnimationEndAsync(sawHudHidden: !hudReady);

@@ -8,7 +8,9 @@ using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Model.Area;
+using Microsoft.Extensions.Logging;
 using OpenCvSharp;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests;
 
@@ -190,6 +192,37 @@ public class GeminiTeleportTests
         Assert.Equal(blocked, AreaSwitchExecutor.ConflictsWithFixedCenter(expectedMap, area));
         Assert.False(AreaSwitchExecutor.ConflictsWithFixedCenter(expectedMap, null));
         Assert.False(AreaSwitchExecutor.ConflictsWithFixedCenter(expectedMap, BottomRightAreaResult.Unknown));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void ProbeOnlyReportsSuccessAtInformationLevel(bool debug, bool success)
+    {
+        var logger = new ProbeLogger(debug);
+        var probe = new TeleportProbeSession(logger, "Teyvat");
+        probe.SetPositionInfo("L2_Landmarks");
+        probe.CompleteAndLog(success);
+
+        var info = logger.Entries.Where(entry => entry.Level == LogLevel.Information).ToArray();
+        Assert.Equal(success ? 1 : 0, info.Length);
+        if (success)
+        {
+            Assert.Contains("L2_Landmarks", info[0].Message);
+            Assert.Contains("ms", info[0].Message);
+        }
+        Assert.Equal(debug, logger.Entries.Any(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("[GeminiProbe]")));
+    }
+
+    private sealed class ProbeLogger(bool debug) : ILogger
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => debug || logLevel >= LogLevel.Information;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((logLevel, formatter(state, exception)));
     }
 
     [Fact]

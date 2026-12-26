@@ -242,10 +242,7 @@ internal sealed class GeminiTpTask
             ? Math.Sqrt(Math.Pow(nTpPoints[0].X - nTpPoints[1].X, 2) + Math.Pow(nTpPoints[0].Y - nTpPoints[1].Y, 2))
             : 10_000d;
 
-        var probe = new TeleportProbeSession(
-            _settings.DebugProbeMode,
-            _logger,
-            mapName);
+        var probe = new TeleportProbeSession(_logger, mapName);
 
         try
         {
@@ -332,7 +329,7 @@ internal sealed class GeminiTpTask
                 miniResult = null;
                 pendingGroundSwitch = false;
                 latestOcclusions = null;
-                _logger.LogInformation("[GeminiSwitch] 右下角地区 {RawArea}（{MatchedArea}），切换到 {TargetMap}",
+                _logger.LogDebug("[GeminiSwitch] 右下角地区 {RawArea}（{MatchedArea}），切换到 {TargetMap}",
                     bottomRight.RawText, bottomRight.AreaName, mapName);
             }
             else if (miniResult is not null && areaPriorCenter is Point2f areaCenter)
@@ -1650,7 +1647,7 @@ internal sealed class GeminiTpTask
         bool found = GeminiLandmarks.TryLocate(gray, mapName, zoom, out var center, out var rect);
         _ct.ThrowIfCancellationRequested();
         bool accepted = found && IsWithinPrior(center, prior, maxDistance);
-        _logger.Log(_settings.DebugProbeMode ? LogLevel.Information : LogLevel.Debug,
+        _logger.LogDebug(
             "[GeminiLocate] map={Map} zoom={Zoom:0.00} source=landmarks hit={Hit} ms={Ms:0.0}",
             mapName, zoom, accepted, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         return accepted ? new FastLocation(center, rect, UsedWarm: false) : null;
@@ -1765,19 +1762,17 @@ internal sealed class GeminiTpTask
 
     private void LogBottomRightAreaRead(BottomRightAreaResult area, string targetMap)
     {
-        if (area.OcrPath == "SkipCulture")
+        if (area.OcrPath == "SkipCulture" || !_logger.IsEnabled(LogLevel.Debug))
         {
             return;
         }
 
-        LogLevel level = _settings.DebugProbeMode ? LogLevel.Information : LogLevel.Debug;
         if (area.Kind == BottomRightAreaKind.MatchedKnownArea)
         {
             string priorText = area.PriorCenter is Point2f c
                 ? $"({c.X:0},{c.Y:0},r={area.PriorRadius:0})"
                 : "-";
-            _logger.Log(
-                level,
+            _logger.LogDebug(
                 "[GeminiArea] OCR原始={Raw} -> 地区={Area} 地图={Map} 目标={TargetMap} 匹配={Mode} 通道={Path} 先验={Prior} 耗时={Ms:0}ms",
                 area.RawText ?? string.Empty,
                 area.AreaName,
@@ -1790,8 +1785,7 @@ internal sealed class GeminiTpTask
         }
         else
         {
-            _logger.Log(
-                level,
+            _logger.LogDebug(
                 "[GeminiArea] OCR原始={Raw} -> 状态={Kind} 地区={Area} 目标={TargetMap} 匹配={Mode} 通道={Path} 耗时={Ms:0}ms",
                 area.RawText ?? string.Empty,
                 area.Kind,
@@ -1819,12 +1813,7 @@ internal sealed class GeminiTpTask
         void LogLocateSummary(string source, double zoomUsed)
         {
             double elapsedMs = totalSw.Elapsed.TotalMilliseconds;
-            bool highlight = _settings.DebugProbeMode
-                && (elapsedMs >= 200d
-                    || source.StartsWith("L3_", StringComparison.Ordinal)
-                    || string.Equals(source, "L2_BigMapLocal_Target", StringComparison.Ordinal));
-            _logger.Log(
-                highlight ? LogLevel.Information : LogLevel.Debug,
+            _logger.LogDebug(
                 "[GeminiLocate] map={Map} zoom={Zoom:0.00} result={Source} total={Ms:0}ms steps={Steps}",
                 mapName,
                 zoomUsed,
@@ -2641,15 +2630,13 @@ internal sealed class GeminiTpTask
             {
                 frameOcclusions = BigMapDynamicOcclusionDetector.DetectFrame(ra.SrcMat);
                 double elapsedMs = rectSw.Elapsed.TotalMilliseconds;
-                bool slowOrRecover = _settings.DebugProbeMode && (zoomChangedForRecover || (source != "local" && elapsedMs >= 200d));
-                LogLevel level = slowOrRecover ? LogLevel.Information : LogLevel.Debug;
                 if (zoomChangedForRecover)
                 {
-                    _logger.Log(level, "[GeminiRect] source={Src} zoom={Z:0.00} ms={Ms:0} (recoverZoom)", source, effectiveZoomCheck, elapsedMs);
+                    _logger.LogDebug("[GeminiRect] source={Src} zoom={Z:0.00} ms={Ms:0} (recoverZoom)", source, effectiveZoomCheck, elapsedMs);
                 }
                 else
                 {
-                    _logger.Log(level, "[GeminiRect] source={Src} zoom={Z:0.00} ms={Ms:0}", source, effectiveZoomCheck, elapsedMs);
+                    _logger.LogDebug("[GeminiRect] source={Src} zoom={Z:0.00} ms={Ms:0}", source, effectiveZoomCheck, elapsedMs);
                 }
             }
             else
@@ -3491,13 +3478,13 @@ internal sealed class GeminiTpTask
             double totalMs = Stopwatch.GetElapsedTime(_startTick).TotalMilliseconds;
             if (PressCount > 0)
             {
-                logger.LogInformation(message + " sinceLastPress={SinceLastPressMs:0}ms",
+                logger.LogDebug(message + " sinceLastPress={SinceLastPressMs:0}ms",
                     totalMs, PressCount, _alreadyOpen == true, _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0,
                     escCount, _sinceLastPressMs);
             }
             else
             {
-                logger.LogInformation(message, totalMs, PressCount, _alreadyOpen == true,
+                logger.LogDebug(message, totalMs, PressCount, _alreadyOpen == true,
                     _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0, escCount);
             }
         }
