@@ -1405,9 +1405,20 @@ public class TpTask
         timeoutCts.CancelAfter(TeleportTimeoutMs);
         try
         {
+            if (_tpConfig.UseGeminiTeleport)
+            {
+                // 基米在内部完成重试，复用本次传送的总时限和成功地图缓存。
+                var binding = TaskContext.Instance().Runtime ?? throw new InvalidOperationException("截图器未初始化");
+                var result = await BetterGI.Plugin.GeminiTeleport.GeminiRuntime.RunBoundAsync(
+                    timeoutCts.Token, binding.LifetimeToken,
+                    token => new BetterGI.Plugin.GeminiTeleport.GeminiTpTask(token).Tp(tpX, tpY, mapName, force));
+                s_lastSuccessfulTeleportMapName = mapName;
+                return result;
+            }
+
             return await new TpTask(timeoutCts.Token).TpWithRetries(tpX, tpY, mapName, force);
         }
-        catch (OperationCanceledException e) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (Exception e) when (IsTaskStopException(e) && !ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
             TrySaveTeleportFailureScreenshot("单次传送超时");
             throw new TimeoutException($"单次传送超过 {TeleportTimeoutMs / 1000} 秒", e);

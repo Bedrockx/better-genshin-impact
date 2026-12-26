@@ -500,6 +500,8 @@
   "在锄地脚本中，实际战斗成功次数大于等于预期战斗次数，才能成功，否则抛出异常。可以解决锄地时，应打开地图失败、切换队伍、或卡在按Z的切换界面、卡月卡等，可能导致的无限卡死。但需要确定自己的队伍练度，有无可能连续超过配置失败次数个脚本都复活超次，导致判断失败，从而触发无限重启。": "In farming scripts, the run succeeds only if the actual successful combat count is greater than or equal to the expected count; otherwise an exception is thrown. This can prevent infinite stalls from map-open failures, party switches, getting stuck on the Z switch screen, or Blessing of the Welkin Moon pop-ups. Make sure your party is strong enough that consecutive scripts will not exceed the configured fail count due to too many revives, which could trigger endless restarts.",
   "地图": "Map",
   "地图拖动使用相对鼠标移动": "Use relative mouse movement for map dragging",
+  "使用基米传送": "Use Gemini Teleport",
+  "自动规划切区、缩放和拖图，结合传送点网络加快大地图定位": "Plan region switches, zooming and dragging automatically. Use the waypoint network to locate the map faster.",
   "地图移动过程中是否缩放地图": "Zoom the map while moving",
   "地图追踪": "Map Tracking",
   "地图追踪任务": "Map Tracking Task",

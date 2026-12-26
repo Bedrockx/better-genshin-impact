@@ -254,7 +254,13 @@ public sealed class GameRuntimeService
             TaskContext.Instance().Bind(runtime);
             InputHub.Attach(runtime.Input);
             inputAttached = true;
-            _dispatcher.Start(runtime, _configService.Get().TriggerInterval);
+            var config = _configService.Get();
+            // 集成版默认启用，旧配置缺少开关时不会触发属性变更。首帧前订阅导航消息并隔离旧窗口。
+            if (config.TpConfig.UseGeminiTeleport)
+            {
+                BetterGI.Plugin.GeminiTeleport.NavigationPositionCache.InvalidateIfRuntimeChanged(runtime);
+            }
+            _dispatcher.Start(runtime, config.TriggerInterval);
         }
         catch
         {
