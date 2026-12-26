@@ -679,17 +679,21 @@ public partial class OneDragonFlowViewModel : ViewModel
         while (true)
         {
             flowToken.ThrowIfCancellationRequested();
-            _logger.LogInformation($"启用一条龙配置：{SelectedConfig.Name}");
+            var runConfig = SelectedConfig;
+            if (runConfig == null) return;
+            _logger.LogInformation($"启用一条龙配置：{runConfig.Name}");
 
-            var taskListCopy = new List<OneDragonTaskItem>(TaskList);//避免执行过程中修改TaskList
+            // 在第一次异步等待前同步本轮任务定义、顺序和开关，之后界面可能切到其他配置。
+            SaveConfig();
+            var taskListCopy = TaskList.Select(t => new OneDragonTaskItem(t.Name, t.Id) { IsEnabled = t.IsEnabled }).ToList();
 
             // 断点续跑：检查是否需要清除标记
             HandleAutoResumeClear();
 
             // 如果设置了 NextTaskId，从指定任务开始执行
-            if (!string.IsNullOrEmpty(SelectedConfig.NextTaskId))
+            if (!string.IsNullOrEmpty(runConfig.NextTaskId))
             {
-                var taskIndex = taskListCopy.FindIndex(t => t.Id == SelectedConfig.NextTaskId);
+                var taskIndex = taskListCopy.FindIndex(t => t.Id == runConfig.NextTaskId);
                 if (taskIndex >= 0)
                 {
                     _logger.LogInformation("一条龙：任务将从 {Name} 开始执行", taskListCopy[taskIndex].Name);
@@ -703,7 +707,7 @@ public partial class OneDragonFlowViewModel : ViewModel
 
             foreach (var task in taskListCopy)
             {
-                task.InitAction(SelectedConfig);
+                task.InitAction(runConfig);
             }
 
             int finishOneTaskcount = 1;
@@ -717,7 +721,7 @@ public partial class OneDragonFlowViewModel : ViewModel
                 ScriptGroups.Remove(task);
             }
 
-            if (SelectedConfig == null || taskListCopy.Count(t => t.IsEnabled) == 0)
+            if (taskListCopy.Count(t => t.IsEnabled) == 0)
             {
                 Toast.Warning("请先选择任务");
                 _logger.LogInformation("没有配置,退出执行!");
@@ -731,15 +735,18 @@ public partial class OneDragonFlowViewModel : ViewModel
             flowToken.ThrowIfCancellationRequested();
 
             // 启动等待可能被取消，实际开始执行时才消耗单次标记。
-            if (!string.IsNullOrEmpty(SelectedConfig.NextTaskId))
+            if (!string.IsNullOrEmpty(runConfig.NextTaskId))
             {
-                SelectedConfig.NextTaskId = string.Empty;
-                foreach (var task in TaskList)
+                runConfig.NextTaskId = string.Empty;
+                if (ReferenceEquals(SelectedConfig, runConfig))
                 {
-                    task.IsNextTask = false;
+                    foreach (var task in TaskList)
+                    {
+                        task.IsNextTask = false;
+                    }
                 }
             }
-            SaveConfig();
+            WriteConfig(runConfig);
             int enabledTaskCount = taskListCopy.Count(t =>
                 t.IsEnabled && !ScriptGroupsdefault.Any(d => d.Name == t.Name));
             _logger.LogInformation($"启用配置组任务的数量: {enabledTaskCount}");
@@ -756,11 +763,11 @@ public partial class OneDragonFlowViewModel : ViewModel
                 if (task is { IsEnabled: true, Action: not null })
                 {
                     // 断点续跑：自动保存当前任务标记
-                    if (SelectedConfig.AutoResumeMode != "禁用断点续跑")
+                    if (runConfig.AutoResumeMode != "禁用断点续跑")
                     {
-                        SelectedConfig.NextTaskId = task.Id;
-                        SelectedConfig.AutoResumeTimestamp = DateTime.UtcNow;
-                        SaveConfig();
+                        runConfig.NextTaskId = task.Id;
+                        runConfig.AutoResumeTimestamp = DateTime.UtcNow;
+                        WriteConfig(runConfig);
                     }
 
                     bool completed;
@@ -772,7 +779,7 @@ public partial class OneDragonFlowViewModel : ViewModel
                             await task.Action();
                             await Task.Delay(1000, flowToken);
                         }, new TaskExecutionContext(
-                            SelectedConfig.Name,
+                            runConfig.Name,
                             task.Id,
                             task.Name,
                             taskListCopy.IndexOf(task)));
@@ -789,11 +796,6 @@ public partial class OneDragonFlowViewModel : ViewModel
 
                             Notify.Event(NotificationEvent.DragonStart).Success("配置组任务启动");
 
-                            if (!SelectedConfig.TaskEnabledList[task.Id])
-                            {
-                                continue;
-                            }
-
                             _logger.LogInformation($"配置组任务执行: {finishTaskcount++}/{enabledTaskCount}");
                             await Task.Delay(500, flowToken);
                             string filePath = Path.Combine(_basePath, _scriptGroupPath, $"{task.Name}.json");
@@ -801,7 +803,7 @@ public partial class OneDragonFlowViewModel : ViewModel
                             // 配置组任务需在 RunMulti 前后成对记录 BeginTask/CompleteTask
                             var recoverySession = App.GetService<IRecoverySession>();
                             recoverySession?.BeginTask(new TaskExecutionContext(
-                                SelectedConfig.Name,
+                                runConfig.Name,
                                 task.Id,
                                 task.Name,
                                 taskListCopy.IndexOf(task),
@@ -847,19 +849,19 @@ public partial class OneDragonFlowViewModel : ViewModel
 
             // 清除断点续跑标记
             // 放在检查之后、完成后操作之前，手动取消等场景不会误清
-            if (SelectedConfig.AutoResumeMode != "禁用断点续跑")
+            if (runConfig.AutoResumeMode != "禁用断点续跑")
             {
                 _logger.LogInformation("断点续跑：全部任务完成，清除标记");
-                SelectedConfig.NextTaskId = string.Empty;
-                SelectedConfig.AutoResumeTimestamp = null;
-                SaveConfig();
+                runConfig.NextTaskId = string.Empty;
+                runConfig.AutoResumeTimestamp = null;
+                WriteConfig(runConfig);
             }
 
             // 执行完成后操作（启动一条龙除外，在下层循环处理）
             flowToken.ThrowIfCancellationRequested();
-            if (!string.IsNullOrEmpty(SelectedConfig?.CompletionAction) && SelectedConfig?.CompletionAction != "启动一条龙")
+            if (!string.IsNullOrEmpty(runConfig.CompletionAction) && runConfig.CompletionAction != "启动一条龙")
             {
-                switch (SelectedConfig.CompletionAction)
+                switch (runConfig.CompletionAction)
                 {
                     case "关闭游戏":
                         SystemControl.CloseGame();
@@ -879,11 +881,11 @@ public partial class OneDragonFlowViewModel : ViewModel
             }
 
             // 链式执行：在循环中处理，避免递归状态机堆积
-            if (SelectedConfig?.CompletionAction == "启动一条龙")
+            if (runConfig.CompletionAction == "启动一条龙")
             {
-                var targetName = string.IsNullOrWhiteSpace(SelectedConfig.RestartOneDragonName)
-                    ? SelectedConfig.Name
-                    : SelectedConfig.RestartOneDragonName;
+                var targetName = string.IsNullOrWhiteSpace(runConfig.RestartOneDragonName)
+                    ? runConfig.Name
+                    : runConfig.RestartOneDragonName;
                 var targetConfig = ConfigList.FirstOrDefault(c => c.Name == targetName);
                 if (targetConfig != null)
                 {
