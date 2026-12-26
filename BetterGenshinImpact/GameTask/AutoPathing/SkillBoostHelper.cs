@@ -245,6 +245,7 @@ public partial class PathExecutor
             {
                 Logger.LogInformation("自动赶路：安娜丝塔夏进入非 Run/Dash 路段，执行下车");
                 await SimulateAnastasyaDismountAsync();
+                return false;
             }
         }
 
@@ -1670,12 +1671,13 @@ public partial class PathExecutor
     }
 
     /// <summary>
-    /// 安娜丝塔夏卡死退出：三次 E → 100ms → 四次空格 → 一次普攻 → 检查状态；失败则等待 200ms 重试。
+    /// 安娜丝塔夏卡死退出：三次 E → 100ms → 四次空格 → 一次普攻 → 检查状态；失败则等待 200ms 重试，最多执行三轮。
     /// 中途不检查状态，四次空格和普攻后才检查；成功后记录退出时间，用于 3 秒上车硬冷却。
     /// </summary>
     private async Task HandleAnastasyaStuckAsync(HurryOnState state)
     {
-        while (true)
+        const int maxAttempts = 3;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             await SimulateAnastasyaDismountAsync();
             await Delay(AnastasyaStuckExitDelayMs, ct);
@@ -1690,7 +1692,7 @@ public partial class PathExecutor
             await Delay(AnastasyaStuckNormalAttackDelayMs, ct);
 
             using var checkScreen = CaptureToRectArea();
-            if (GetAnastasyaESkillIconState(checkScreen) != AnastasyaESkillIconState.Transformed)
+            if (GetAnastasyaESkillIconState(checkScreen) == AnastasyaESkillIconState.Normal)
             {
                 state.FlyingState = false;
                 _flyStillFrames = 0;
@@ -1699,8 +1701,14 @@ public partial class PathExecutor
                 return;
             }
 
-            await Delay(AnastasyaStuckRetryDelayMs, ct);
+            if (attempt < maxAttempts)
+            {
+                await Delay(AnastasyaStuckRetryDelayMs, ct);
+            }
         }
+
+        ct.ThrowIfCancellationRequested();
+        throw new RetryException("安娜丝塔夏卡死退出失败，未能确认恢复常态");
     }
 
     /// <summary>
