@@ -102,7 +102,7 @@ internal sealed class AreaSwitchExecutor
         {
             usedMondstadtSpringboard = true;
             _logger.LogInformation("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
-            long springboardTick = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height, requireDrawerClosed: true);
+            long springboardTick = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height);
             await EnsurePostSwitchReadyAsync(new AreaSwitchResult(0, springboardTick, AreaSwitchKind.IndependentToTeyvat),
                 _delays.CrossMapDirectClickOrLocateReadyAfterClickMs);
 
@@ -259,7 +259,7 @@ internal sealed class AreaSwitchExecutor
         throw new Exception($"切换区域[{areaName}]失败");
     }
 
-    private async Task<long> ClickDrawerAreaAsync(Rect rect, int width, int height, bool requireDrawerClosed = false)
+    private async Task<long> ClickDrawerAreaAsync(Rect rect, int width, int height)
     {
         long clickDownTick = await FastInputHelper.FastClickCaptureAsync(
             _runtime,
@@ -272,9 +272,15 @@ internal sealed class AreaSwitchExecutor
             _ct);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.AreaDrawerCloseInitialDelayMs, _ct);
         bool drawerClosed = await WaitMenuCloseButtonDisappearAsync(_delays.AreaDrawerCloseTimeoutMs);
-        if (requireDrawerClosed && !drawerClosed)
+        return ConfirmAreaClick(clickDownTick, drawerClosed);
+    }
+
+    // 区域列表仍打开时，不能按目标区域的标定中心继续拖图或点击。
+    internal static long ConfirmAreaClick(long clickDownTick, bool drawerClosed)
+    {
+        if (!drawerClosed)
         {
-            throw new RetryException("切换到蒙德后地区列表未关闭，无法继续重置霜月地图中心");
+            throw new RetryException("切换区域后地区列表未关闭，请重新切区");
         }
 
         return clickDownTick;
@@ -464,7 +470,7 @@ internal sealed class AreaSwitchExecutor
             {
                 using var ra = _runtime.CaptureToRectArea();
                 using var found = ra.Find(_assets.MapCloseButtonWhiteRo);
-                if (!found.IsExist())
+                if (GeminiVision.HasPixels(ra) && !found.IsExist())
                 {
                     return true;
                 }

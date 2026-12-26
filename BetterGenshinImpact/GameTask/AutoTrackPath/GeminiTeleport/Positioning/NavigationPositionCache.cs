@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.Helpers.Extensions;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
@@ -15,6 +16,7 @@ internal static class NavigationPositionCache
     private static readonly object MessengerRecipient = new();
 
     private static Point2f _navImagePos;
+    private static string? _navMapName;
     private static DateTime _navTimestampUtc = DateTime.MinValue;
     private static WeakReference<object>? _lastRuntime;
 
@@ -22,8 +24,8 @@ internal static class NavigationPositionCache
     {
         WeakReferenceMessenger.Default.Register<PropertyChangedMessage<object>>(MessengerRecipient, static (_, msg) =>
         {
-            if (msg.PropertyName == "SendCurrentPosition"
-                && msg.NewValue is Point2f p
+            if (msg is NavigationPositionMessage { NewValue: Point2f p } position
+                && !string.IsNullOrWhiteSpace(position.MapName)
                 && !p.IsEmpty()
                 && float.IsFinite(p.X)
                 && float.IsFinite(p.Y)
@@ -32,8 +34,15 @@ internal static class NavigationPositionCache
             {
                 lock (NavLock)
                 {
+                    // 定位可能并发完成，迟到的旧帧不能覆盖新地图的先验。
+                    if (position.CapturedAt < _navTimestampUtc)
+                    {
+                        return;
+                    }
+
                     _navImagePos = p;
-                    _navTimestampUtc = DateTime.UtcNow;
+                    _navMapName = position.MapName;
+                    _navTimestampUtc = position.CapturedAt;
                 }
             }
         });
@@ -44,6 +53,7 @@ internal static class NavigationPositionCache
         lock (NavLock)
         {
             _navImagePos = default;
+            _navMapName = null;
             _navTimestampUtc = DateTime.MinValue;
         }
     }
@@ -69,6 +79,7 @@ internal static class NavigationPositionCache
             }
 
             _navImagePos = default;
+            _navMapName = null;
             _navTimestampUtc = DateTime.MinValue;
             _lastRuntime.SetTarget(runtimeToken);
             return true;
@@ -78,11 +89,12 @@ internal static class NavigationPositionCache
     /// <summary>
     /// 读取新鲜的导航小地图图像坐标先验（来自 <c>NavigationInstance</c> 广播）。
     /// </summary>
-    public static bool TryGetNavImagePrior(double maxAgeMs, out Point2f imagePos, out double ageMs)
+    public static bool TryGetNavImagePrior(string mapName, double maxAgeMs, out Point2f imagePos, out double ageMs)
     {
         lock (NavLock)
         {
-            if (_navTimestampUtc != DateTime.MinValue && _navImagePos.X > 0 && _navImagePos.Y > 0)
+            if (string.Equals(mapName, _navMapName, StringComparison.Ordinal)
+                && _navTimestampUtc != DateTime.MinValue && _navImagePos.X > 0 && _navImagePos.Y > 0)
             {
                 ageMs = (DateTime.UtcNow - _navTimestampUtc).TotalMilliseconds;
                 if (ageMs >= 0 && ageMs <= maxAgeMs)

@@ -1,8 +1,14 @@
+using BetterGenshinImpact.GameTask.AutoTrackPath;
+
 namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>基米传送使用的操作节奏和实测代价，沿用 v1.2.0 的默认值。</summary>
-internal sealed class GeminiTeleportSettings
+internal sealed class GeminiTeleportSettings(TpConfig config)
 {
+    // 旧版拖图参数可能为 2.66 或 2.661。基米的几何直点、规划和拖图统一使用实测比例，
+    // 地标定位则直接使用本帧拟合的世界视口。两者都不回写原传送设置。
+    public double MapScaleFactor => TeleportClickSafeZone.CalibratedMapScaleFactor;
+
     public const double MinDelayScale = 0.2d;
     public const double DefaultDelayScale = 1.0d;
     public const double MaxDelayScale = 3.0d;
@@ -17,7 +23,7 @@ internal sealed class GeminiTeleportSettings
     public double MinZoomLevel { get; init; } = 1.0d;
 
     /// <summary>传送整体操作延时档位，控制键鼠输入节奏。</summary>
-    public double OperationDelayScale { get; init; } = 1.0d;
+    public double OperationDelayScale { get; } = config.TeleportOperationDelayPercentage / 100d;
 
     /// <summary>传送整体识别延时档位，控制画面识别等待和超时。</summary>
     public double RecognitionDelayScale { get; init; } = 1.0d;

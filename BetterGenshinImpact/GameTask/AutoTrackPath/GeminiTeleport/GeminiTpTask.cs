@@ -101,17 +101,14 @@ internal sealed class GeminiTpTask
         NavigationPositionCache.InvalidateIfRuntimeChanged(_runtime.Binding);
         var config = TaskContext.Instance().Config;
         _tpConfig = config.TpConfig;
-        _settings = new GeminiTeleportSettings
-        {
-            OperationDelayScale = _tpConfig.TeleportOperationDelayPercentage / 100d,
-        };
+        _settings = new GeminiTeleportSettings(_tpConfig);
         _delays = _settings.CreateDelayProfile();
         _logger = TaskControl.Logger;
         _ct = ct;
 
         _captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
         _zoomOutMax1080PRatio = _runtime.SystemInfo.ZoomOutMax1080PRatio;
-        _effectiveMapScaleFactor = TeleportClickSafeZone.ResolveCalibratedMapScaleFactor(_tpConfig.MapScaleFactor);
+        _effectiveMapScaleFactor = _settings.MapScaleFactor;
         _mapMatchingMethod = config.PathingConditionConfig.MapMatchingMethod;
 
         var param = new TpTaskParam();
@@ -1860,7 +1857,7 @@ internal sealed class GeminiTpTask
         {
             // L2a：新鲜导航先验（<= 5000ms）作局部搜索
             if (!skipNavPrior
-                && NavigationPositionCache.TryGetNavImagePrior(5_000, out var navImg, out _)
+                && NavigationPositionCache.TryGetNavImagePrior(mapName, 5_000, out var navImg, out _)
                 && scene is SceneBaseMap sbNav)
             {
                 var navGenshin = sbNav.ConvertImageCoordinatesToGenshinMapCoordinates(navImg);
@@ -2357,9 +2354,9 @@ internal sealed class GeminiTpTask
                     verifiedRect = ToGenshinRect(sb, rect, isTeyvat);
                 }
 
-                if (includeRect && verifiedRect is null && !isTeyvat)
+                if (includeRect && verifiedRect is null)
                 {
-                    failReason = "unverifiedIndependentViewport";
+                    failReason = "unverifiedViewport";
                     return null;
                 }
                 return gp;
@@ -2435,9 +2432,9 @@ internal sealed class GeminiTpTask
                 ? BigMapRegionMatcher.TryTeyvatFullKnnPosition(scene, ra.CacheGreyMat, out usedWarm, includeRect, queries, tryWarm: false)
                 : BigMapRegionMatcher.TryNonTeyvatFullKnnPosition(scene, ra.CacheGreyMat, includeRect, queries);
             var center = ConvertFullPosition(mapName, currentZoom, scene, ra, (p, rect), out verifiedRect);
-            if (!isTeyvat && includeRect && verifiedRect is null)
+            if (includeRect && verifiedRect is null)
             {
-                // 旧日之海在低纹理区域可能误匹配出相距数百单位的中心，只有原生有效视口才能兜底。
+                // 无效视口不能变成几何直点的可信中心。旧日之海还有原生的锚点构型兜底。
                 if (scene is not SeaOfBygoneErasMap)
                 {
                     return null;

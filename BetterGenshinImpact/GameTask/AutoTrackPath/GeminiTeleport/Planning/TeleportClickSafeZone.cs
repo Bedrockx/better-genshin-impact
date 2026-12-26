@@ -149,12 +149,6 @@ public static class TeleportClickSafeZone
         DynamicBigMapOcclusions? dynamicOcclusions = null)
         => !IsInDangerZoneWithMargins(clickX, clickY, ratio, screenEdgeMargin, uiDangerMargin, country, dynamicOcclusions);
 
-    public static double ResolveCalibratedMapScaleFactor(double configuredScaleFactor)
-        => !double.IsFinite(configuredScaleFactor) || configuredScaleFactor <= 0
-            || Math.Abs(configuredScaleFactor - 2.361d) <= 0.01d
-            ? CalibratedMapScaleFactor
-            : configuredScaleFactor;
-
     /// <summary>将缩放滑块读数换算为各地图实测的等效缩放倍率。</summary>
     public static double GetEffectiveZoom(string? mapName, double zoomLevel)
     {

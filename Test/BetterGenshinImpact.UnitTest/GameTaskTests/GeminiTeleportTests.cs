@@ -1,5 +1,9 @@
 using System.Text.Json;
 using BetterGI.Plugin.GeminiTeleport;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoPathing;
+using CommunityToolkit.Mvvm.Messaging;
+using CommunityToolkit.Mvvm.Messaging.Messages;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using OpenCvSharp;
 
@@ -155,6 +159,79 @@ public class GeminiTeleportTests
             using var template = GeminiAssetLoader.LoadAssetImage(AppContext.BaseDirectory, "QuickTeleport",
                 Path.Combine("switch", Path.GetFileName(path)), 1920, 1080);
             Assert.False(template.Empty());
+        }
+    }
+
+    [Theory]
+    [InlineData(2.361)]
+    [InlineData(2.66)]
+    [InlineData(2.661)]
+    public void LegacyDragFactorCannotChangeGeminiProjection(double legacy)
+    {
+        var config = new TpConfig { MapScaleFactor = legacy, TeleportOperationDelayMilliseconds = 30 };
+        var settings = new GeminiTeleportSettings(config);
+        var click = TeleportClickSafeZone.PredictScreenPoint1080(600, 200, 0, 0, settings.MapScaleFactor, 2);
+        Assert.Equal(258.42, click.ClickX1080, 4);
+        Assert.Equal(306.14, click.ClickY1080, 4);
+        Assert.Equal(legacy, config.MapScaleFactor);
+        Assert.Equal(1.5, settings.OperationDelayScale);
+    }
+
+    [Fact]
+    public void DistortedBackgroundViewportDoesNotExposeAStandaloneClickCenter()
+    {
+        Point2f[] corners = [new(100, 100), new(100, 370), new(580, 370), new(580, 100)];
+        var regular = BigMapRegionMatcher.GetViewportFromCorners(corners);
+        Assert.NotEqual(default, regular.Center);
+        Assert.True(regular.Rect.Width > 0);
+        corners[3] = new Point2f(350, 100);
+        var distorted = BigMapRegionMatcher.GetViewportFromCorners(corners);
+        Assert.Equal(default, distorted.Rect);
+        Assert.Equal(default, distorted.Center);
+    }
+
+    [Fact]
+    public void AreaDrawerMustCloseBeforeUsingCalibratedCenter()
+    {
+        Assert.Equal(1234, AreaSwitchExecutor.ConfirmAreaClick(1234, drawerClosed: true));
+        Assert.Throws<RetryException>(() => AreaSwitchExecutor.ConfirmAreaClick(1234, drawerClosed: false));
+    }
+
+    [Fact]
+    public void NavigationPriorIsMapScopedAndKeepsOriginalMessageContract()
+    {
+        var recipient = new object();
+        PropertyChangedMessage<object>? lastMessage = null;
+        WeakReferenceMessenger.Default.Register<PropertyChangedMessage<object>>(recipient, (_, msg) => lastMessage = msg);
+        try
+        {
+            var capturedAt = DateTime.UtcNow;
+            var expected = new Point2f(500, 600);
+            var config = JsonSerializer.Deserialize<TpConfig>("""{"useGeminiTeleport":true}""",
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            Assert.True(config?.UseGeminiTeleport);
+            NavigationInstance.PublishPosition("TheChasm", expected, capturedAt);
+            Assert.NotNull(lastMessage);
+            Assert.Equal("SendCurrentPosition", lastMessage.PropertyName);
+            Assert.Equal(expected, Assert.IsType<Point2f>(lastMessage.NewValue));
+            Assert.True(NavigationPositionCache.TryGetNavImagePrior("TheChasm", 10000, out var hit, out _));
+            Assert.Equal(expected, hit);
+            Assert.False(NavigationPositionCache.TryGetNavImagePrior("Teyvat", 10000, out _, out _));
+
+            NavigationInstance.PublishPosition("Teyvat", new Point2f(400, 800), capturedAt.AddMilliseconds(-500));
+            Assert.True(NavigationPositionCache.TryGetNavImagePrior("TheChasm", 10000, out _, out _));
+            NavigationPositionCache.Invalidate();
+            NavigationInstance.PublishPosition("Teyvat", expected, capturedAt.AddSeconds(-20));
+            Assert.False(NavigationPositionCache.TryGetNavImagePrior("Teyvat", 10000, out _, out _));
+
+            WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<object>(
+                typeof(Navigation), "SendCurrentPosition", new object(), expected));
+            Assert.False(NavigationPositionCache.TryGetNavImagePrior("Teyvat", 10000, out _, out _));
+        }
+        finally
+        {
+            NavigationPositionCache.Invalidate();
+            WeakReferenceMessenger.Default.UnregisterAll(recipient);
         }
     }
 
