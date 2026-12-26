@@ -281,12 +281,19 @@ public class TpTask
         return RecognitionAssets.Get("QuickTeleport", objectName, region);
     }
 
+    // 基米固定神像由 Tp 自行开图，避免两套地图就绪判定在动画中重复按 M。就近选择仍需先读地图中心。
+    internal static bool ShouldPreOpenMapForStatue(bool useGeminiTeleport, bool useNearestStatue)
+        => !useGeminiTeleport || useNearestStatue;
+
     /// <summary>
     /// 传送到七天神像
     /// </summary>
     public async Task TpToStatueOfTheSeven()
     {
-        await CheckInBigMapUi();
+        if (ShouldPreOpenMapForStatue(_tpConfig.UseGeminiTeleport, _tpConfig.IsReviveInNearestStatueOfTheSeven))
+        {
+            await CheckInBigMapUi();
+        }
 
         string? country = _tpConfig.ReviveStatueOfTheSevenCountry;
         string? area = _tpConfig.ReviveStatueOfTheSevenArea;
@@ -1400,9 +1407,19 @@ public class TpTask
         timeoutCts.CancelAfter(TeleportTimeoutMs);
         try
         {
+            if (_tpConfig.UseGeminiTeleport)
+            {
+                // 基米在内部完成重试，复用本次传送的总时限和成功地图缓存。
+                var result = await new BetterGI.Plugin.GeminiTeleport.GeminiTpTask(timeoutCts.Token)
+                    .Tp(tpX, tpY, mapName, force);
+                timeoutCts.Token.ThrowIfCancellationRequested();
+                s_lastSuccessfulTeleportMapName = mapName;
+                return result;
+            }
+
             return await new TpTask(timeoutCts.Token).TpWithRetries(tpX, tpY, mapName, force);
         }
-        catch (OperationCanceledException e) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (Exception e) when (IsTaskStopException(e) && !ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
             TrySaveTeleportFailureScreenshot("单次传送超时");
             throw new TimeoutException($"单次传送超过 {TeleportTimeoutMs / 1000} 秒", e);

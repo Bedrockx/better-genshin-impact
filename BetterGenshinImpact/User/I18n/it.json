@@ -500,6 +500,8 @@
   "在锄地脚本中，实际战斗成功次数大于等于预期战斗次数，才能成功，否则抛出异常。可以解决锄地时，应打开地图失败、切换队伍、或卡在按Z的切换界面、卡月卡等，可能导致的无限卡死。但需要确定自己的队伍练度，有无可能连续超过配置失败次数个脚本都复活超次，导致判断失败，从而触发无限重启。": "Negli script di farm, il numero effettivo di combattimenti riusciti deve essere maggiore o uguale a quello previsto, altrimenti viene generata un'eccezione. Questo può evitare loop infiniti durante il farm causati da errori nell'apertura della mappa, nel cambio squadra, dal blocco sulla schermata di cambio con Z o sulla Benedizione lunare del firmamento, ecc. Assicurati però che la squadra sia abbastanza forte: se troppi script consecutivi superano il numero di fallimenti configurato per rianimazioni eccessive, il giudizio fallisce e può scatenare riavvii infiniti.",
   "地图": "Mappa",
   "地图拖动使用相对鼠标移动": "Lo spostamento della mappa usa il movimento relativo del mouse",
+  "使用基米传送": "Usa il teletrasporto Gemini",
+  "自动规划切区、缩放和拖图，结合传送点网络加快大地图定位": "Pianifica automaticamente cambi di regione, zoom e trascinamenti. La rete dei punti di teletrasporto accelera la localizzazione sulla mappa.",
   "地图移动过程中是否缩放地图": "Zoom della mappa durante lo spostamento",
   "地图追踪": "Tracciamento mappa",
   "地图追踪任务": "Attività di tracciamento mappa",
