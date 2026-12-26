@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Assets;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoFight.Config;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -253,8 +254,9 @@ public static class AvatarSpecialAction
                 using (AvatarRecognition.BeginExclusiveOperation())
                 {
                     // 平滑旋转控制（声明于 try 外，保证 finally 中可取消独立异步旋转循环）
-                    var smoothRotateCts = CancellationTokenSource.CreateLinkedTokenSource(avatar.Ct);
-                    Task smoothRotateTask = null!;
+                    using var smoothRotateCts = CancellationTokenSource.CreateLinkedTokenSource(avatar.Ct);
+                    Task smoothRotateTask = Task.CompletedTask;
+                    Task rollbackTask = Task.CompletedTask;
                     try
                     {
                     // 第一步：确认恰斯卡状态为飞行
@@ -430,6 +432,7 @@ public static class AvatarSpecialAction
                     // 局部函数：下车动作（松开左键 → 长按 E 落地 → 检测 E 进入 CD → 松开 E），2 秒超时兜底防止卡死
                     void LandChasca()
                     {
+                        smoothRotateCts.Cancel();
                         InputHub.Foreground.Mouse.LeftButtonUp();
                         Sleep(500, avatar.Ct);
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
@@ -473,7 +476,7 @@ public static class AvatarSpecialAction
                         }
                         Volatile.Write(ref smoothRotateRequested, false);
                         Volatile.Write(ref rollbackActive, true);
-                        Task.Run(() =>
+                        rollbackTask = Task.Run(() =>
                         {
                             try
                             {
@@ -483,7 +486,7 @@ public static class AvatarSpecialAction
                                     double targetAngle = stopAngle - visConfig.ChascaRollbackAngle;
                                     int stepX = Volatile.Read(ref smoothStepX);
                                     var rollbackStart = DateTime.UtcNow;
-                                    while (!avatar.Ct.IsCancellationRequested && (DateTime.UtcNow - rollbackStart).TotalSeconds < 3)
+                                    while (!smoothRotateCts.IsCancellationRequested && (DateTime.UtcNow - rollbackStart).TotalSeconds < 3)
                                     {
                                         using (var curCap = CaptureToRectArea())
                                         {
@@ -496,10 +499,11 @@ public static class AvatarSpecialAction
                                                 break; // 到达目标点 ±5° 内，退出回转
                                             }
                                             // diff>0 需要左转（负力度），diff<0 过头需右转（正力度）
+                                            if (smoothRotateCts.IsCancellationRequested) break;
                                             int dir = diff > 0 ? -1 : 1;
                                             InputHub.Foreground.Mouse.MoveMouseBy(dir * stepX, (int)(visConfig.ChascaPressStrength * dir * stepX * 0.194));
                                         }
-                                        Sleep(16, avatar.Ct);
+                                        Sleep(16, smoothRotateCts.Token);
                                     }
                                     Logger.LogInformation("恰斯卡特化：平滑转动停止，往回转补偿（目标 {Target:F0}°±5°）", targetAngle);
                                 }
@@ -932,14 +936,29 @@ public static class AvatarSpecialAction
                     {
                         // 取消平滑旋转独立异步循环，避免旋转器在第二步结束后继续旋转/泄漏
                         smoothRotateCts.Cancel();
-                        try { smoothRotateTask.Wait(1000); } catch (Exception) { }
+                        // 两个任务都退出后才能把鼠标交给下一个动作。
+                        try
+                        {
+                            Task.WhenAll(smoothRotateTask, rollbackTask).GetAwaiter().GetResult();
+                        }
+                        catch (Exception ex) when (ex is NormalEndException or OperationCanceledException)
+                        {
+                            // 旋转等待被动作令牌中断。
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.LogWarning(ex, "恰斯卡特化：旋转任务异常退出");
+                        }
                         // 清除识别结果叠加层（与桑多涅特化一致，防止退出后残留绘制）
                         TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ChascaSpecialized");
                         // 保证异常路径下左键与 E 键均释放，避免按键卡住
                         InputHub.Foreground.Mouse.LeftButtonUp();
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
                         // 整个恰斯卡特化逻辑结束后，最终点按一次鼠标中键（退出骑乘）
-                        InputHub.Foreground.Mouse.MiddleButtonClick();
+                        if (!avatar.Ct.IsCancellationRequested)
+                        {
+                            InputHub.Foreground.Mouse.MiddleButtonClick();
+                        }
                     }
                 }
             }
@@ -974,7 +993,9 @@ public static class AvatarSpecialAction
             try
             {
                 // 启动前先执行一次 OCR，并将本次特化的 E CD 按固定 15 秒登记。
+                avatar.Ct.ThrowIfCancellationRequested();
                 InitializeMizukiESkillCd(avatar);
+                avatar.Ct.ThrowIfCancellationRequested();
 
                 // 梦见月特化启动：先大幅低头，再无条件点按一次 E，避免 E 的启动动画吞掉低头输入。
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
@@ -1012,6 +1033,7 @@ public static class AvatarSpecialAction
                     using (var capture = CaptureToRectArea())
                     {
                         var dashExists = MizukiDashAtSecondPlaceExist(capture);
+                        avatar.Ct.ThrowIfCancellationRequested();
                         if (dashExists)
                         {
                             dashMissingCount = Math.Max(0, dashMissingCount - 1);
@@ -1171,13 +1193,14 @@ public static class AvatarSpecialAction
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 }
 
-                // 始终使用点按 E 结束技能，直到黄色上车标识消失。
+                // 黄色标识误判时，最多尝试两秒，避免持续按 E。
                 try
                 {
-                    while (!avatar.Ct.IsCancellationRequested)
+                    var cleanupStart = DateTime.UtcNow;
+                    while (!avatar.Ct.IsCancellationRequested && (DateTime.UtcNow - cleanupStart).TotalSeconds < 2)
                     {
                         using var capture = CaptureToRectArea();
-                        if (!MizukiDashAtSecondPlaceExist(capture))
+                        if (!MizukiDashAtSecondPlaceExist(capture) || avatar.Ct.IsCancellationRequested)
                         {
                             break;
                         }
@@ -1191,11 +1214,14 @@ public static class AvatarSpecialAction
                     // 任务取消时优先退出清理流程，避免阻塞任务结束。
                 }
 
-                // 点按 E 退出技能后再额外点击一次中键，回正视角。
-                InputHub.Foreground.Mouse.MiddleButtonClick();
+                if (!avatar.Ct.IsCancellationRequested)
+                {
+                    // 点按 E 退出技能后再额外点击一次中键，回正视角。
+                    InputHub.Foreground.Mouse.MiddleButtonClick();
 
-                // 点按 E 结束技能后，重新检测一次梦见月瑞希的 E CD。
-                RecordMizukiESkillCd(avatar);
+                    // 点按 E 结束技能后，重新检测一次梦见月瑞希的 E CD。
+                    RecordMizukiESkillCd(avatar);
+                }
             }
         }
 
@@ -1222,6 +1248,7 @@ public static class AvatarSpecialAction
             Logger.LogWarning(ex, "梦见月瑞希特化启动：初始 E 技能 CD OCR 失败");
         }
 
+        mizuki.Ct.ThrowIfCancellationRequested();
         var recordedCd = ESkillCdTracker.Record(mizuki.Name, ocrCd > 0 ? ocrCd : 15);
         Logger.LogInformation("{Name} 特化启动记录 E 技能 CD:{Cd} 秒{Source}", mizuki.Name,
             Math.Round(recordedCd, 2), ocrCd > 0 ? "（OCR）" : "（15 秒兜底）");
@@ -1448,6 +1475,10 @@ public static class AvatarSpecialAction
                             foreach (var seq in normalAttackLoop.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                             {
                                 var commands = CombatScriptParser.ParseLinePart(seq, avatar.Name);
+                                if (commands.Any(cmd => cmd.Method == Method.A))
+                                {
+                                    throw new ArgumentException("循环内的 a 指令会递归触发普攻特化，左移请使用 walk(a,时间)");
+                                }
                                 if (commands.Count > 0)
                                 {
                                     attackLoopSequences.Add(commands);
@@ -1599,7 +1630,7 @@ public static class AvatarSpecialAction
                         loopRound++;
 
                         // 战斗结束检查：每 N 轮触发一次（N>0 才检查）
-                        if (fightEndCheckRound > 0 && loopRound % fightEndCheckRound == 0)
+                        if (fightParam != null && fightEndCheckRound > 0 && loopRound % fightEndCheckRound == 0)
                         {
                             var finishConfig = new AutoFightTask.TaskFightFinishDetectConfig(fightParam.FinishDetectConfig);
                             if (AutoFightTask.CheckFightFinish(finishConfig, avatar.Ct).Result)
