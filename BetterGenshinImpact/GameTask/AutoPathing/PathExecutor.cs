@@ -233,8 +233,7 @@ public partial class PathExecutor
 
                             if (!waypoint.MarkerFacingOnly) await BeforeMoveCloseToTarget(waypoint);
 
-                            // 标记段已通过波纹微调，保留前置处理和后续动作。
-                            if (!waypoint.UseMapMarker && IsTargetPoint(waypoint))
+                            if (IsTargetPoint(waypoint))
                             {
                                 await MoveCloseTo(waypoint);
                             }
@@ -314,7 +313,7 @@ public partial class PathExecutor
         }
     }
 
-    private bool IsTargetPoint(WaypointForTrack waypoint)
+    internal static bool IsTargetPoint(WaypointForTrack waypoint)
     {
         // 方位点不需要接近
         if (waypoint.Type == WaypointType.Orientation.Code || waypoint.Action == ActionEnum.UpDownGrabLeaf.Code)
@@ -1146,7 +1145,7 @@ public partial class PathExecutor
         }
     }
 
-    private async Task MoveCloseTo(WaypointForTrack waypoint)
+    private async Task ApproachTarget(WaypointForTrack waypoint)
     {
         Point2f position;
         int targetOrientation;
@@ -1184,6 +1183,12 @@ public partial class PathExecutor
         }
 
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+    }
+
+    private async Task MoveCloseTo(WaypointForTrack waypoint)
+    {
+        // 标记段已通过波纹微调，只复用到达停顿，不能再按前进键。
+        if (!waypoint.UseMapMarker) await ApproachTarget(waypoint);
 
         // 到达目的地后停顿一秒
         await Delay(1000, ct);

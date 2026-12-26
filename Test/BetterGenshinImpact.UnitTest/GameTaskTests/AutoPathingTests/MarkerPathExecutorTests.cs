@@ -69,6 +69,16 @@ public class MarkerPathExecutorTests
         Assert.Same(only, PathExecutor.FindLastMapMarker([[RoutePoint("teleport"), only]]));
     }
 
+    [Theory]
+    [InlineData("target", true)]
+    [InlineData("path", false)]
+    [InlineData("orientation", false)]
+    public void ArrivalPauseUsesSameTargetRuleWithOrWithoutMarker(string type, bool expected)
+    {
+        Assert.Equal(expected, PathExecutor.IsTargetPoint(RoutePoint(type)));
+        Assert.Equal(expected, PathExecutor.IsTargetPoint(RoutePoint(type, true)));
+    }
+
     private static WaypointForTrack RoutePoint(string type, bool marked = false)
     {
         var point = new Waypoint { Type = type };
