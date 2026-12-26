@@ -27,6 +27,16 @@ public class GeminiTeleportTests
     }
 
     [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void OnlyGeminiWithFixedStatueSkipsPreOpeningMap(bool useGemini, bool nearest, bool preOpen)
+    {
+        Assert.Equal(preOpen, TpTask.ShouldPreOpenMapForStatue(useGemini, nearest));
+    }
+
+    [Theory]
     [InlineData(-600, -400, 1920, 1080)]
     [InlineData(400, 100, 0, 0)]
     [InlineData(-100, -150, 960, 540)]
