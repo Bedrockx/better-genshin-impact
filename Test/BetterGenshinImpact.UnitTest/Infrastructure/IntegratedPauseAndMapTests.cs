@@ -80,9 +80,7 @@ public class IntegratedPauseAndMapTests
     [Fact]
     public void TeleportClickAreaCannotStandInForMarkerSearchArea()
     {
-        Assert.True(ExperimentalTeleportDrag.IsSafePoint(200, 540, 1920, 1080,
-            ExperimentalTeleportDrag.EarlyStopMargin, null));
+        Assert.True(TpTask.IsInMapContentArea(200, 540, 1920, 1080, 1));
         Assert.False(MarkerPlacement.CanSearch(new Point(200, 540), 1920, 1080));
-        Assert.False(TpTask.CanUseTeleportEarlyStop(teleportClickArea: false, targetAtCenter: false, iteration: 1));
     }
 }

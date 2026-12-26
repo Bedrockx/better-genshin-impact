@@ -37,11 +37,6 @@ public class Navigation
         _instance.SetPrevPosition(x,y);
     }
 
-    public static (float X, float Y) GetTpPriorPosition()
-    {
-        return _instance.GetTpPriorPosition();
-    }
-
     public static Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
     {
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);
