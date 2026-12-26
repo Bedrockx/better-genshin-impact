@@ -507,6 +507,21 @@ public class AutoFightJsonTask : ISoloTask
             }
             finally
             {
+                if (_backToFightPositionTask is { } pending)
+                {
+                    try
+                    {
+                        await pending;
+                    }
+                    catch (Exception e)
+                    {
+                        Logger.LogWarning(e, "等待战斗回点定位结束时发生异常");
+                    }
+                    finally
+                    {
+                        _backToFightPositionTask = null;
+                    }
+                }
                 cts2Registration.Dispose();
                 cts2?.Dispose();
             }
@@ -927,9 +942,9 @@ public class AutoFightJsonTask : ISoloTask
         {
             return;
         }
-        if (_backToFightPositionTask is not null && !_backToFightPositionTask.IsCompleted)
+        if (_backToFightPositionTask is not null)
         {
-            return; // 上一轮任务仍在运行，不重复启动
+            return; // 上一轮结果尚未消费，即使已完成也不能覆盖
         }
 
         // 拷贝截图，后台任务只持有拷贝，主循环截图的释放不影响坐标识别
@@ -956,6 +971,7 @@ public class AutoFightJsonTask : ISoloTask
                 {
                     // snapshot 由 ImageRegion 独占拥有并释放，避免双重释放
                     using var imageRegion = new ImageRegion(snapshot, 0, 0);
+                    if (ct.IsCancellationRequested) return default;
                     return Navigation.GetPositionStable(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
                 }
             }

@@ -1456,44 +1456,46 @@ public partial class PathExecutor
     /// <returns>是否成功到达目标点附近</returns>
     public static async Task<bool> MoveToTargetLightweight(WaypointForTrack waypoint, int timeoutMs, CancellationToken ct)
     {
-        var rotateTask = new CameraRotateTask(ct);
+        ct.ThrowIfCancellationRequested();
+        if (timeoutMs <= 0) return false;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(timeoutMs);
+        var token = timeout.Token;
+        var rotateTask = new CameraRotateTask(token);
         var startTime = DateTime.UtcNow;
-
-        // 先获取当前位置并转向目标点
-        Point2f position;
-        using (var screen = CaptureToRectArea())
-        {
-            position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
-        }
-        if (position != new Point2f())
-        {
-            var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
-            await rotateTask.WaitUntilRotatedTo(targetOrientation, 2);
-        }
-
-        // 按住 W 前进
-        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        var forwardHeld = false;
         try
         {
-            while (!ct.IsCancellationRequested)
-            {
-                if ((DateTime.UtcNow - startTime).TotalMilliseconds > timeoutMs)
-                {
-                    Logger.LogWarning("回点移动：总时长超过 {TimeoutMs} 毫秒，超时结束", timeoutMs);
-                    return false;
-                }
 
+            // 先获取当前位置并转向目标点
+            Point2f position;
+            using (var screen = CaptureToRectArea())
+            {
+                position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+            }
+            if (position == new Point2f()) return false;
+            if (Navigation.GetDistance(waypoint, position) < 4) return true;
+
+            var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
+            // 转向每次等待 50 毫秒，保留原有最多 50 次的限制。
+            var maxTries = Math.Clamp(timeoutMs / 50 - 1, 0, 50);
+            var rotated = await rotateTask.WaitUntilRotatedTo(targetOrientation, 2, maxTries);
+            token.ThrowIfCancellationRequested();
+            if (!rotated || (DateTime.UtcNow - startTime).TotalMilliseconds >= timeoutMs) return false;
+
+            // 按住 W 前进
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+            forwardHeld = true;
+            while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
+            {
+                await Delay(50, token);
                 using var screen = CaptureToRectArea();
                 position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
-                if (position == new Point2f())
-                {
-                    // 坐标识别失败，下一帧重试
-                    await Delay(100, ct);
-                    continue;
-                }
+                token.ThrowIfCancellationRequested();
+                if (position == new Point2f()) return false;
 
-                var distance = Navigation.GetDistance(waypoint, position);
-                if (distance < 4)
+                if (Navigation.GetDistance(waypoint, position) < 4)
                 {
                     Logger.LogDebug("回点移动：到达目标点附近");
                     return true;
@@ -1502,16 +1504,25 @@ public partial class PathExecutor
                 // 边走边转向目标点
                 var currentOrientation = Navigation.GetTargetOrientation(waypoint, position);
                 rotateTask.RotateToApproach(currentOrientation, screen);
-
-                await Delay(50, ct);
             }
+            return false;
+        }
+        catch (NormalEndException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or NormalEndException
+                                   && !ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            Logger.LogWarning("回点移动：总时长超过 {TimeoutMs} 毫秒，超时结束", timeoutMs);
+            return false;
         }
         finally
         {
-            // 松开 W
-            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+            if (forwardHeld)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+            }
         }
-
-        return false;
     }
 }

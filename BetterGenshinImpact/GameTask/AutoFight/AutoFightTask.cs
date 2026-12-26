@@ -459,6 +459,12 @@ public class AutoFightTask : ISoloTask
                         #endregion
 
                         command.Execute(combatScenes, lastCommand);
+                        if (FightEndRequested)
+                        {
+                            lastFightName = command.Name;
+                            fightEndFlag = true;
+                            break;
+                        }
                         //统计战斗人次
                         if (i == combatCommands.Count - 1 || command.Name != combatCommands[i + 1].Name)
                         {
