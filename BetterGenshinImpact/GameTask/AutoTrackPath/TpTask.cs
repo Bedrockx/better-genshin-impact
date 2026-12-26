@@ -3769,6 +3769,27 @@ public class TpTask
                meanError >= 0 && meanError <= limit && correction >= 0 && correction <= limit;
     }
 
+    // 调用方已有截图时，界面检查、缩放和范围定位必须使用同一帧。
+    private bool TryGetBigMapRect(ImageRegion frame, string mapName, out Rect worldRect)
+    {
+        ct.ThrowIfCancellationRequested();
+        worldRect = default;
+        try
+        {
+            var positioning = new BigMapPositioning(_tpConfig, Logger);
+            return positioning.CheckMap(frame, out var zoom) &&
+                   TryGetBigMapRect(frame, zoom, positioning, mapName, out worldRect);
+        }
+        catch (Exception ex) when (!IsTaskStopException(ex))
+        {
+            return false;
+        }
+        finally
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
     private bool TryGetBigMapRect(
         ImageRegion imageRegion,
         double? zoom,
