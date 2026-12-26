@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Suspend;
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.Infrastructure.NetworkRecovery;
 using BetterGenshinImpact.Model;
 using Microsoft.Extensions.Logging;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
@@ -31,9 +32,17 @@ public class RunnerContext : Singleton<RunnerContext>
     public TaskProgress.TaskProgress? taskProgress  { get; set; }
     
     /// <summary>
-    /// 暂停逻辑
+    /// 输入循环读取当前执行流的暂停状态。写入只影响手动暂停，不改变网络恢复状态。
     /// </summary>
-    public bool IsSuspend { get; set; }
+    public bool IsSuspend
+    {
+        get => Volatile.Read(ref InputPauseCoordinator)?.IsPaused ?? IsManuallyPaused;
+        set => IsManuallyPaused = value;
+    }
+
+    // 协调器直接读取手动标志，避免回调 IsSuspend。服务创建前只使用手动状态。
+    internal volatile bool IsManuallyPaused;
+    internal IPauseCoordinator? InputPauseCoordinator;
 
     /// <summary>
     /// 优先执行配置组

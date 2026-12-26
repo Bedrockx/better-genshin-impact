@@ -70,8 +70,11 @@ public class TaskRunner
     {
         bool initStarted = false;
         bool actionStarted = false;
+        IPauseCoordinator? pauseCoordinator = null;
         try
         {
+            // 输入循环可能先于首次等待启动，需在网络监测前绑定暂停来源。
+            pauseCoordinator = App.GetService<IPauseCoordinator>();
             token.ThrowIfCancellationRequested();
             _logger.LogInformation("→ {Text}", _name + "任务启动！");
 
@@ -130,7 +133,7 @@ public class TaskRunner
             {
                 try
                 {
-                    App.GetService<IPauseCoordinator>()?.EndTask();
+                    pauseCoordinator?.EndTask();
                     if (recoveryContext is { } completedTaskContext)
                         App.GetService<IRecoverySession>()?.CompleteTask(completedTaskContext.TaskId);
                     RunnerContext.Instance.Clear();
