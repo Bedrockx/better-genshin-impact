@@ -124,6 +124,7 @@ public class AutoFightJsonTask : ISoloTask
             if (_taskParam.PreBattlePreparationEnabled)
             {
                 Logger.LogInformation("JSON 策略：识别队伍后前进 1200ms");
+                _ct.ThrowIfCancellationRequested();
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 try
                 {
