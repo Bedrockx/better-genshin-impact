@@ -48,7 +48,7 @@ public class ActionFactory
     {
         public async Task RunAsync(CancellationToken ct, WaypointForTrack? waypointForTrack = null, object? config = null)
         {
-            var seconds = config is PathingPartyConfig partyConfig
+            var seconds = config is PathingPartyConfig { Enabled: true, AutoFightEnabled: true } partyConfig
                 ? partyConfig.AutoFightConfig.PickDropsAfterFightSeconds
                 : TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds;
 

@@ -51,6 +51,7 @@ public partial class PathExecutor
     //路径追踪完全走完所有路径结束的标识
     public bool SuccessEnd = false;
     private PathingPartyConfig? _partyConfig;
+    private PathingPartyConfig? _explicitPartyConfig;
     private CancellationToken ct;
     private PathExecutorSuspend pathExecutorSuspend;
 
@@ -65,7 +66,7 @@ public partial class PathExecutor
     public PathingPartyConfig PartyConfig
     {
         get => _partyConfig ?? PathingPartyConfig.BuildDefault();
-        set => _partyConfig = value;
+        set => _explicitPartyConfig = _partyConfig = value;
     }
 
     /// <summary>
@@ -479,7 +480,7 @@ public partial class PathExecutor
         var skipPartySwitch = PartyConfig.SkipPartySwitch;
         if (PartyConfig is { Enabled: false })
         {
-            PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            _partyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
             PartyConfig.SkipPartySwitch = skipPartySwitch;
         }
 
@@ -1171,7 +1172,7 @@ public partial class PathExecutor
         {
             var handler = ActionFactory.GetAfterHandler(waypoint.Action);
             //,PartyConfig
-            await handler.RunAsync(ct, waypoint, PartyConfig);
+            await handler.RunAsync(ct, waypoint, waypoint.Action == ActionEnum.ScanPick.Code ? _explicitPartyConfig : PartyConfig);
             //统计结束战斗的次数
             if (waypoint.Action == ActionEnum.Fight.Code)
             {
