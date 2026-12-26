@@ -5,6 +5,7 @@ using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
+using BetterGenshinImpact.GameTask.AutoPathing.MapMarker;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoSkip;
@@ -164,6 +165,7 @@ public partial class PathExecutor
         InitializePathing(task);
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
+        var lastMarker = FindLastMapMarker(waypointsList);
 
         await Delay(100, ct);
         Navigation.WarmUp(task.Info.MapMatchMethod); // 提前加载地图特征点
@@ -178,7 +180,7 @@ public partial class PathExecutor
                     await ResolveAnomalies(); // 异常场景处理
 
                     // 如果首个点是非TP点位，强制设置在这个点位附近优先做局部匹配
-                    if (waypoints[0].Type != WaypointType.Teleport.Code)
+                    if (waypoints[0].Type != WaypointType.Teleport.Code && !waypoints[0].MarkerFacingOnly)
                     {
                         Navigation.SetPrevPosition((float)waypoints[0].X, (float)waypoints[0].Y);
                     }
@@ -213,7 +215,12 @@ public partial class PathExecutor
                         {
                             await BeforeMoveToTarget(waypoint);
                             // Path不用走得很近，Target需要接近，但都需要先移动到对应位置
-                            if (waypoint.Type == WaypointType.Orientation.Code)
+                            if (waypoint.UseMapMarker)
+                            {
+                                var previous = CurWaypoint.Item1 > 0 ? waypoints[CurWaypoint.Item1 - 1] : null;
+                                await MoveByMapMarker(waypoint, previous, ReferenceEquals(waypoint, lastMarker));
+                            }
+                            else if (waypoint.Type == WaypointType.Orientation.Code)
                             {
                                 // 方位点，只需要朝向
                                 // 考虑到方位点大概率是作为执行action的最后一个点，所以放在此处处理，不和传送点一样单独处理
@@ -224,7 +231,7 @@ public partial class PathExecutor
                                 await MoveTo(waypoint);
                             }
 
-                            await BeforeMoveCloseToTarget(waypoint);
+                            if (!waypoint.MarkerFacingOnly) await BeforeMoveCloseToTarget(waypoint);
 
                             if (IsTargetPoint(waypoint))
                             {
@@ -306,7 +313,7 @@ public partial class PathExecutor
         }
     }
 
-    private bool IsTargetPoint(WaypointForTrack waypoint)
+    internal static bool IsTargetPoint(WaypointForTrack waypoint)
     {
         // 方位点不需要接近
         if (waypoint.Type == WaypointType.Orientation.Code || waypoint.Action == ActionEnum.UpDownGrabLeaf.Code)
@@ -747,6 +754,64 @@ public partial class PathExecutor
         await Delay(500, ct);
     }
 
+    // 按整条路线的执行顺序选最后一个标记点，传送分段和同坐标节点都不单独收尾。
+    internal static WaypointForTrack? FindLastMapMarker(IEnumerable<IEnumerable<WaypointForTrack>> segments) =>
+        segments.SelectMany(segment => segment).LastOrDefault(point => point.UseMapMarker);
+
+    // 方位点只转向，不代表角色落脚点。段长未知时不参与小地图倍率推断。
+    internal static double GetMarkerWorldLength(WaypointForTrack waypoint, WaypointForTrack? previous) =>
+        waypoint.MarkerFacingOnly || previous == null || previous.Type == WaypointType.Orientation.Code
+            ? 0
+            : new Point2d(previous.GameX, previous.GameY).DistanceTo(new Point2d(waypoint.GameX, waypoint.GameY));
+
+    // 单节点独占输入，退出时立即释放。定位失败直接向整条路线传播，不能重试清理。
+    private async Task MoveByMapMarker(WaypointForTrack waypoint, WaypointForTrack? previous, bool isLastMarker)
+    {
+        ct.ThrowIfCancellationRequested();
+        var runtime = TaskContext.Instance().Runtime ?? throw new InvalidOperationException("游戏运行环境未绑定。");
+        MapMarkerNavigation.CheckBinding(runtime, ct);
+        // 只中断本次导航调用链中的暂停等待，不解除全局手动暂停。
+        using var waitScope = new TaskWaitScope(ct);
+
+        runtime.Input.ReleaseAll();
+        try
+        {
+            await Delay(100, ct);
+            MapMarkerNavigation.CheckBinding(runtime, ct);
+            var length = GetMarkerWorldLength(waypoint, previous);
+            var leg = MarkerMovement.FromWaypoint(waypoint, IsTargetPoint(waypoint), length);
+            if (!leg.FacingOnly) await SwitchAvatar(PartyConfig.MainAvatarIndex);
+            var destination = new Point2d(waypoint.GameX, waypoint.GameY);
+            var navigation = new MapMarkerNavigation(runtime, new TpTask(ct));
+            navigation.CheckClearance(leg, destination, waypoint.MapMatchMethod, ct);
+            await navigation.MoveAsync(leg, destination, ct, EndJudgment);
+            MapMarkerNavigation.CheckBinding(runtime, ct);
+            // 重试时会重新追踪；只在本次到达或朝向成功后停止，不在失败或取消时补操作。
+            if (isLastMarker)
+            {
+                await navigation.StopTrackingAsync(leg, destination, ct);
+                MapMarkerNavigation.CheckBinding(runtime, ct);
+            }
+            if (leg.FacingOnly)
+            {
+                await Delay(500, ct);
+                MapMarkerNavigation.CheckBinding(runtime, ct);
+                return;
+            }
+
+            // 只更新局部匹配的搜索起点，禁止将进入标记段之前的旧观测当成当前位置。
+            Navigation.SetPrevPosition((float)waypoint.MatX, (float)waypoint.MatY);
+            prePosition = default;
+            preTime = default;
+        }
+        finally
+        {
+            // 解绑流程已负责释放旧后端，不向新后端发送松键。
+            if (ReferenceEquals(InputHub.Backend, runtime.Input))
+                runtime.Input.ReleaseAll();
+        }
+    }
+
     public DateTime moveToStartTime;
 
     public async Task MoveTo(WaypointForTrack waypoint)
@@ -1080,7 +1145,7 @@ public partial class PathExecutor
         }
     }
 
-    private async Task MoveCloseTo(WaypointForTrack waypoint)
+    private async Task ApproachTarget(WaypointForTrack waypoint)
     {
         Point2f position;
         int targetOrientation;
@@ -1118,6 +1183,12 @@ public partial class PathExecutor
         }
 
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+    }
+
+    private async Task MoveCloseTo(WaypointForTrack waypoint)
+    {
+        // 标记段已通过波纹微调，只复用到达停顿，不能再按前进键。
+        if (!waypoint.UseMapMarker) await ApproachTarget(waypoint);
 
         // 到达目的地后停顿一秒
         await Delay(1000, ct);
