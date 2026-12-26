@@ -205,14 +205,17 @@ public class GeminiTeleportTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public void ProbeOnlyReportsSuccessAtInformationLevel(bool debug, bool success)
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    public void ProbeOnlyReportsSuccessAtInformationLevel(bool debug, bool probeEnabled, bool success)
     {
+        var config = new TpConfig { Gemini = { DebugProbeMode = probeEnabled } };
         var logger = new ProbeLogger(debug);
-        var probe = new TeleportProbeSession(logger, "Teyvat");
+        var probe = new TeleportProbeSession(logger, "Teyvat", new GeminiTeleportSettings(config).DebugProbeMode);
         probe.SetPositionInfo("L2_Landmarks");
         probe.CompleteAndLog(success);
 
@@ -223,7 +226,8 @@ public class GeminiTeleportTests
             Assert.Contains("L2_Landmarks", info[0].Message);
             Assert.Contains("ms", info[0].Message);
         }
-        Assert.Equal(debug, logger.Entries.Any(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("[GeminiProbe]")));
+        Assert.Equal(debug && probeEnabled,
+            logger.Entries.Any(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("[GeminiProbe]")));
     }
 
     private sealed class ProbeLogger(bool debug) : ILogger

@@ -242,7 +242,7 @@ internal sealed class GeminiTpTask
             ? Math.Sqrt(Math.Pow(nTpPoints[0].X - nTpPoints[1].X, 2) + Math.Pow(nTpPoints[0].Y - nTpPoints[1].Y, 2))
             : 10_000d;
 
-        var probe = new TeleportProbeSession(_logger, mapName);
+        var probe = new TeleportProbeSession(_logger, mapName, _settings.DebugProbeMode);
 
         try
         {
@@ -1643,6 +1643,12 @@ internal sealed class GeminiTpTask
     private FastLocation? TryLocateLandmarks(Mat gray, string mapName, double zoom, Point2f? prior, double? maxDistance)
     {
         _ct.ThrowIfCancellationRequested();
+        // 地表、地下和拖图复核共用此入口，关闭时完全跳过地标检测，沿用后续背景匹配。
+        if (!_settings.UseLandmarkPositioning)
+        {
+            return null;
+        }
+
         long start = Stopwatch.GetTimestamp();
         bool found = GeminiLandmarks.TryLocate(gray, mapName, zoom, out var center, out var rect);
         _ct.ThrowIfCancellationRequested();
