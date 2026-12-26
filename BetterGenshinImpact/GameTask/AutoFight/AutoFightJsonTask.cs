@@ -197,6 +197,8 @@ public class AutoFightJsonTask : ISoloTask
             // 战斗前动作
             await RunPreActions(combatScenes, evaluator);
     
+            var noTargetEndRequested = false;
+            bool NoTargetEndRequested() => Volatile.Read(ref noTargetEndRequested);
             // 战斗操作
             var fightTask = Task.Run(async () =>
             {
@@ -250,7 +252,7 @@ public class AutoFightJsonTask : ISoloTask
                         return false;
                     }
 
-                    while (!cts2.Token.IsCancellationRequested)
+                    while (!cts2.Token.IsCancellationRequested && !NoTargetEndRequested())
                     {
                         if (timeoutStopwatch.Elapsed > fightTimeout)
                         {
@@ -271,7 +273,7 @@ public class AutoFightJsonTask : ISoloTask
 
                         foreach (var prioritizedAction in validActions)
                             {
-                                if (cts2.Token.IsCancellationRequested) break;
+                                if (cts2.Token.IsCancellationRequested || NoTargetEndRequested()) break;
     
                                 var action = prioritizedAction.Action;
     
@@ -283,6 +285,7 @@ public class AutoFightJsonTask : ISoloTask
                                     action.Character,
                                     action.Name);
     
+                                if (NoTargetEndRequested()) break;
                                 if (!conditionMet)
                                 {
                                     continue;
@@ -303,10 +306,12 @@ public class AutoFightJsonTask : ISoloTask
                                     var avatar = combatScenes.SelectAvatar(action.Character);
                                     if (avatar == null) continue;
 
+                                    if (NoTargetEndRequested()) break;
                                     avatar.Switch();
                                     _currentAvatarName = action.Character;
                                 }
 
+                                if (NoTargetEndRequested()) break;
                                 // 切人后再执行战斗结束检查：复用切人等待上一个动作后摇的时间，检查无需再等待
                                 if (_finishDetectConfig.CheckAfterSwitchAvatar)
                                 {
@@ -321,10 +326,10 @@ public class AutoFightJsonTask : ISoloTask
                                 }
     
                                 // 执行动作
-                                await ExecuteAction(combatScenes, action);
+                                await ExecuteAction(combatScenes, action, NoTargetEndRequested);
     
                                 // 确保E技能释放成功
-                                if (action.EnsureCast)
+                                if (action.EnsureCast && !NoTargetEndRequested())
                                 {
                                     var characterName = string.IsNullOrEmpty(action.Character)
                                         ? _currentAvatarName
@@ -336,7 +341,7 @@ public class AutoFightJsonTask : ISoloTask
                                         try
                                         {
                                             var retry = 5;
-                                            while (!(await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 1, _ct, imageAfterAction)) && retry > 0)
+                                            while (!NoTargetEndRequested() && !(await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 1, _ct, imageAfterAction)) && retry > 0)
                                             {
                                                 Logger.LogWarning("{Name} 未检测到技能冷却，重新执行", action.Name);
                                                 // 防止在纳塔飞天或爬墙
@@ -345,7 +350,7 @@ public class AutoFightJsonTask : ISoloTask
                                                 InputHub.Foreground.SimulateAction(GIActions.Drop);
                                                 await Delay(200, _ct);
                                                 // 重新执行整个动作
-                                                await ExecuteAction(combatScenes, action);
+                                                await ExecuteAction(combatScenes, action, NoTargetEndRequested);
                                                 var previousImage = imageAfterAction;
                                                 imageAfterAction = CaptureToRectArea();
                                                 previousImage.Dispose();
@@ -371,7 +376,7 @@ public class AutoFightJsonTask : ISoloTask
                                 break;
                             }
     
-                        if (fightEndFlag || _fightEndFlag) break;
+                        if (fightEndFlag || _fightEndFlag || NoTargetEndRequested()) break;
     
                         if (!anyExecuted)
                         {
@@ -394,7 +399,7 @@ public class AutoFightJsonTask : ISoloTask
     
             // 在持续索敌循环启动前标记战斗进行中，避免索敌循环因 FightStatusFlag 仍为 false 而立即退出
             AutoFightTask.FightStatusFlag = true;
-    
+
             // 启动持续索敌循环（异步后台运行，与战斗任务并发）
             // 使用独立的 CancellationTokenSource，以便在战后独立取消索敌循环，不影响 cts2 关联的其他组件（如 expDetector）
             using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(cts2.Token);
@@ -405,7 +410,8 @@ public class AutoFightJsonTask : ISoloTask
                 {
                     try
                     {
-                        await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => !AutoFightTask.FightStatusFlag);
+                        await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => !AutoFightTask.FightStatusFlag,
+                            _taskParam.FightFinishDetectEnabled ? () => Volatile.Write(ref noTargetEndRequested, true) : null);
                     }
                     catch (OperationCanceledException) { }
                     catch (Exception e)
@@ -500,7 +506,7 @@ public class AutoFightJsonTask : ISoloTask
     private bool _fightEndFlag;
 
     /// <summary>执行单个 JSON 动作节点</summary>
-    private async Task ExecuteAction(CombatScenes combatScenes, JsonAction action)
+    private async Task ExecuteAction(CombatScenes combatScenes, JsonAction action, Func<bool> noTargetEndRequested)
     {
         try
         {
@@ -516,12 +522,12 @@ public class AutoFightJsonTask : ISoloTask
             CombatCommand? lastSubCmd = null;
             foreach (var cmd in commands)
             {
-                if (_ct.IsCancellationRequested) break;
+                if (_ct.IsCancellationRequested || noTargetEndRequested()) break;
 
                 cmd.Execute(combatScenes, lastSubCmd);
                 lastSubCmd = cmd;
 
-                if (_fightEndFlag) break;
+                if (_fightEndFlag || noTargetEndRequested()) break;
 
                 // 仅由 check 指令触发战斗结束检测
                 if (cmd.Method == Method.Check && _taskParam.FightFinishDetectEnabled)

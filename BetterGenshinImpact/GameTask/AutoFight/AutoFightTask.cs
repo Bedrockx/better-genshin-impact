@@ -53,7 +53,7 @@ public class AutoFightTask : ISoloTask
     private readonly double _dpi = TaskContext.Instance().DpiScale;
     
     public static bool FightStatusFlag { get; set; } = false;
-    
+
     private static readonly object PickLock = new object(); 
     
     private readonly double _assetScale = TaskContext.Instance().SystemInfo.AssetScale;
@@ -296,6 +296,7 @@ public class AutoFightTask : ISoloTask
             expDetector.Start();
         }
 
+        var noTargetEndRequested = false;
         // 战斗操作
         var fightTask = Task.Run(async () =>
         {
@@ -303,7 +304,7 @@ public class AutoFightTask : ISoloTask
             {
                 FightStatusFlag = true;
                 
-                while (!cts2.Token.IsCancellationRequested)
+                while (!cts2.Token.IsCancellationRequested && !Volatile.Read(ref noTargetEndRequested))
                 {
                     // 所有战斗角色都可以被取消
 
@@ -329,6 +330,7 @@ public class AutoFightTask : ISoloTask
                     
                     for (var i = 0; i < combatCommands.Count; i++)
                     {
+                        if (Volatile.Read(ref noTargetEndRequested)) break;
                         var command = combatCommands[i];
                         var lastCommand = i == 0 ? command : combatCommands[i - 1];
                         
@@ -426,6 +428,12 @@ public class AutoFightTask : ISoloTask
                             countFight++;
                         }
 
+                        if (Volatile.Read(ref noTargetEndRequested))
+                        {
+                            lastFightName = command.Name;
+                            break;
+                        }
+
                         #region check动作触发战斗结束检测
                         if (command.Method == Method.Check && _taskParam.FightFinishDetectEnabled)
                         {
@@ -501,7 +509,8 @@ public class AutoFightTask : ISoloTask
             {
                 try
                 {
-                    await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => !AutoFightTask.FightStatusFlag);
+                    await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => !AutoFightTask.FightStatusFlag,
+                        _taskParam.FightFinishDetectEnabled ? () => Volatile.Write(ref noTargetEndRequested, true) : null);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception e)

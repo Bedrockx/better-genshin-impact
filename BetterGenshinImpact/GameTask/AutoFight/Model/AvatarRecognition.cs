@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.Core.Mask;
+using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
 using System.Collections.Generic;
@@ -23,6 +24,9 @@ public sealed record VisualRecognitionConfig(
     int TargetingDetectionInterval = 50,
     bool DrawRecognitionResults = true,
     double LockLostWaitTime = 0.5,
+    // 合并冲突提示：恰斯卡特化 PR (#11) 同样在此 record 的 LockLostWaitTime 后插入 ChascaStableTime 等 4 个参数，
+    // 若与本参数 EndFightWhenNoTargetSeconds 冲突，保留两侧新增参数即可（本参数 + 恰斯卡 4 参数，顺序无关）
+    double EndFightWhenNoTargetSeconds = 0,
     DamageNumberRecognitionMode DamageNumberRecognitionMode = DamageNumberRecognitionMode.Color);
 
 /// <summary>
@@ -229,6 +233,9 @@ public static class AvatarRecognition
                 Math.Clamp(param.TargetingDetectionInterval, 1, 200),
                 param.DrawRecognitionResults,
                 param.LockLostWaitTime,
+                // 合并冲突提示：恰斯卡特化 PR (#11) 同样在此处（LockLostWaitTime 参数后）插入 4 个 Chasca 参数，
+                // 若与本参数 EndFightWhenNoTargetSeconds 冲突，保留两侧新增参数即可
+                param.EndFightWhenNoTargetSeconds,
                 param.DamageNumberRecognitionMode);
         }
 
@@ -237,6 +244,9 @@ public static class AvatarRecognition
             Math.Clamp(config.TargetingDetectionInterval, 1, 200),
             config.DrawRecognitionResults,
             config.LockLostWaitTime,
+            // 合并冲突提示：恰斯卡特化 PR (#11) 同样在此处（LockLostWaitTime 参数后）插入 4 个 Chasca 参数，
+            // 若与本参数 EndFightWhenNoTargetSeconds 冲突，保留两侧新增参数即可
+            config.EndFightWhenNoTargetSeconds,
             config.DamageNumberRecognitionMode);
     }
 
@@ -401,16 +411,21 @@ public static class AvatarRecognition
     /// </summary>
     /// <param name="ct">取消令牌</param>
     /// <param name="isFightEnd">战斗是否已结束（外部标志，为 true 时退出循环）</param>
+    /// <param name="requestFightEnd">通知本场战斗正常结束，宿主控制结束时不传</param>
     public static async Task ContinuousTargetingLoopAsync(
         CancellationToken ct,
-        Func<bool>? isFightEnd = null)
+        Func<bool>? isFightEnd = null,
+        Action? requestFightEnd = null)
     {
         var dpi = TaskContext.Instance().DpiScale;
         var visConfig = GetVisualRecognitionConfig();
         var frameIntervalMs = visConfig.TargetingDetectionInterval;
         var drawResults = visConfig.DrawRecognitionResults;
         var lockLostWaitTime = visConfig.LockLostWaitTime;
-        DateTime? lastSeenTargetTime = null;  // 最后找到目标的时间（null = 从未找到）
+        var endFightWhenNoTargetSeconds = visConfig.EndFightWhenNoTargetSeconds;  // 无目标自动结束战斗（秒），0 不生效
+        DateTime? lastSeenTargetTime = null;  // 可用于视角追踪的普通血条或伤害数字
+        DateTime? lastDetectionTime = null;
+        TimeSpan? noTargetDuration = null;  // 首次见到目标后才开始累计
         // 取自截图区域，收尾清理时截图已释放，所以单独保存
         IMaskWindowDrawingBoard drawingBoard = NullMaskWindowDrawingBoard.Instance;
 
@@ -418,8 +433,13 @@ public static class AvatarRecognition
         {
             while (!ct.IsCancellationRequested && !(isFightEnd?.Invoke() ?? false))
             {
-                // 快速路径：排他计数 > 0 时跳过本轮，避免不必要的截图开销
-                if (Volatile.Read(ref _skipSeekCount) > 0)
+                // 只有完成检测的帧才写回时间。独占、非战斗界面等跳帧后，恢复首帧不计暂停时间。
+                var previousDetection = lastDetectionTime;
+                lastDetectionTime = null;
+
+                // 独占操作或启用无目标结束时的快捷键暂停均跳过本轮，恢复首帧不累计暂停时间。
+                if (Volatile.Read(ref _skipSeekCount) > 0 ||
+                    (requestFightEnd != null && endFightWhenNoTargetSeconds > 0 && RunnerContext.Instance.IsSuspend))
                 {
                     await Task.Delay(frameIntervalMs, ct);
                     continue;
@@ -445,6 +465,8 @@ public static class AvatarRecognition
                     var drawList = new List<MaskWindowDrawingShape>();
 
                     bool hasLegendaryBar = valid.Any(b => IsLegendaryBar(b.x, b.y));
+
+                    bool targetVisible = valid.Count > 0;
 
                     // 2. 血条追踪：存在有效普通血条且无传奇时，朝最近血条方向移动鼠标
                     if (valid.Count > 0 && !hasLegendaryBar)
@@ -483,6 +505,7 @@ public static class AvatarRecognition
                         var damageResult = FindDamageNumber(capture);
                         if (damageResult.HasValue)
                         {
+                            targetVisible = true;
                             var (dcx, dcy, _, dx, dy, dw, dh) = damageResult.Value;
                             lastSeenTargetTime = DateTime.UtcNow;
                             var offsetX = dcx - preAimX;
@@ -516,6 +539,29 @@ public static class AvatarRecognition
                                     InputHub.Foreground.Mouse.MoveMouseBy((int)(250 * dpi), 0);
                                 }
                             }
+                        }
+                    }
+
+                    // 5. 仅在本场允许自行结束且曾经识别到目标时计时，不影响脱锁旋转。
+                    if (requestFightEnd != null && endFightWhenNoTargetSeconds > 0)
+                    {
+                        var now = DateTime.UtcNow;
+                        lastDetectionTime = now;
+                        if (targetVisible)
+                        {
+                            noTargetDuration = TimeSpan.Zero;
+                        }
+                        else if (previousDetection.HasValue && noTargetDuration.HasValue)
+                        {
+                            noTargetDuration += now - previousDetection.Value;
+                        }
+
+                        if (noTargetDuration?.TotalSeconds >= endFightWhenNoTargetSeconds)
+                        {
+                            Logger.LogInformation("持续索敌：连续{Seconds}秒未检测到敌人血条或伤害数字，主动结束战斗",
+                                endFightWhenNoTargetSeconds);
+                            requestFightEnd();
+                            break;
                         }
                     }
 
