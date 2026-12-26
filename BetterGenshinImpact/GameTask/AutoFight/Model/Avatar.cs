@@ -485,7 +485,7 @@ public class Avatar
     {
         // 剪裁出IndexRect区域
         using var indexRa = region.DeriveCrop(rect);
-        var mat = indexRa.CacheGreyMat; // 缓存归属 indexRa，随 indexRa 一并释放
+        using var mat = indexRa.CacheGreyMat;
         var count = OpenCvCommonHelper.CountGrayMatColor(mat, 251, 255);
         if (count * 1.0 / (mat.Width * mat.Height) > 0.5)
         {
