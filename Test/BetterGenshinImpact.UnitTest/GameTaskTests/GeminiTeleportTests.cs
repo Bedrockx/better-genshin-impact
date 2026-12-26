@@ -7,6 +7,7 @@ using BetterGenshinImpact.GameTask.AutoPathing;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.Model.Area;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests;
@@ -137,6 +138,58 @@ public class GeminiTeleportTests
             watch.Observe(201, false, false, 0, true));
         Assert.Equal(TeleportConfirmExecutor.TransitionStatus.TransitionObserved,
             watch.Observe(202, false, true, 0, false));
+    }
+
+    [Fact]
+    public void BrightnessJumpWhileMapIsVisibleCannotConfirmTeleport()
+    {
+        var watch = new TeleportConfirmExecutor.TransitionWatch(200);
+        Assert.Null(watch.Observe(0, true, false, 40, false));
+        Assert.Null(watch.Observe(100, true, true, 100, false));
+        Assert.Equal(TeleportConfirmExecutor.TransitionStatus.TransitionObserved,
+            watch.Observe(200, false, false, 40, false));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void ExistingPanelIsDetectedBeforeClick(bool hasCloseButton, bool hasTeleport, bool expected)
+    {
+        var assets = GeminiTeleportAssets.Get(AppContext.BaseDirectory, 1920, 1080);
+        using var frame = new GameCaptureRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black), 0, 0);
+        if (hasCloseButton)
+        {
+            var template = assets.MapCloseButtonWhiteRo.TemplateImageMat!;
+            using var roi = frame.SrcMat[new Rect(1842, 8, template.Width, template.Height)];
+            template.CopyTo(roi);
+        }
+        if (hasTeleport)
+        {
+            var template = assets.TeleportButtonRo.TemplateImageMat!;
+            using var roi = frame.SrcMat[new Rect(1450, 970, template.Width, template.Height)];
+            template.CopyTo(roi);
+        }
+
+        Assert.Equal(expected, assets.HasOpenPanel(frame));
+    }
+
+    [Theory]
+    [InlineData("TheChasm", "Teyvat", "Exact", true)]
+    [InlineData("Teyvat", "TheChasm", "Normalized", true)]
+    [InlineData("TheChasm", "TheChasm", "Exact", false)]
+    [InlineData("TheChasm", "Teyvat", "Fuzzy", false)]
+    [InlineData("TheChasm", null, "Skip", false)]
+    [InlineData(null, "Teyvat", "Exact", false)]
+    public void OnlyKnownMismatchingMapsBlockFixedCenter(string? expectedMap, string? actualMap, string mode, bool blocked)
+    {
+        var area = actualMap is null
+            ? BottomRightAreaResult.Unknown with { OcrPath = "SkipCulture", MatchMode = mode }
+            : new BottomRightAreaResult(BottomRightAreaKind.MatchedKnownArea, MapName: actualMap, MatchMode: mode);
+        Assert.Equal(blocked, AreaSwitchExecutor.ConflictsWithFixedCenter(expectedMap, area));
+        Assert.False(AreaSwitchExecutor.ConflictsWithFixedCenter(expectedMap, null));
+        Assert.False(AreaSwitchExecutor.ConflictsWithFixedCenter(expectedMap, BottomRightAreaResult.Unknown));
     }
 
     [Fact]

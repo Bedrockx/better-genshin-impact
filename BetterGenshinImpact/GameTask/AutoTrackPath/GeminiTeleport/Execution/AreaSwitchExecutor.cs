@@ -92,7 +92,8 @@ internal sealed class AreaSwitchExecutor
         TeleportProbeSession? probe = null,
         double? knownZoomBefore = null,
         AreaSwitchKind switchKind = AreaSwitchKind.StandaloneOrRecovery,
-        bool resetIfAlreadySelected = false)
+        bool resetIfAlreadySelected = false,
+        string? fixedCenterMap = null)
     {
         bool isMoonCanon = IsMoonCanonArea(areaName);
         bool usedMondstadtSpringboard = false;
@@ -102,7 +103,7 @@ internal sealed class AreaSwitchExecutor
         {
             usedMondstadtSpringboard = true;
             _logger.LogInformation("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
-            long springboardTick = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height);
+            var (springboardTick, _) = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height);
             await EnsurePostSwitchReadyAsync(new AreaSwitchResult(0, springboardTick, AreaSwitchKind.IndependentToTeyvat),
                 _delays.CrossMapDirectClickOrLocateReadyAfterClickMs);
 
@@ -111,8 +112,9 @@ internal sealed class AreaSwitchExecutor
         }
 
         _logger.LogInformation(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
-        long clickDownTick = await ClickDrawerAreaAsync(hit.Rect, hit.Width, hit.Height);
-        _logger.LogInformation("切换到区域：{Country}", areaName);
+        // 霜月已有独立的长动画和地区校验。其余固定中心跨图复用抽屉关闭帧。
+        var (clickDownTick, area) = await ClickDrawerAreaAsync(hit.Rect, hit.Width, hit.Height,
+            isMoonCanon ? null : fixedCenterMap);
 
         if (switchKind == AreaSwitchKind.TeyvatSameMap)
         {
@@ -137,6 +139,18 @@ internal sealed class AreaSwitchExecutor
         }
 
         await EnsurePostSwitchReadyAsync(result, requiredPostClickMs);
+        if (ConflictsWithFixedCenter(fixedCenterMap, area))
+        {
+            // 抽屉刚消失时可能还显示旧地区。只在读到明确冲突时，等到原来的直点门槛再核对。
+            await EnsureDirectClickOrLocateReadyAsync(result);
+            using var frame = _runtime.CaptureToRectArea();
+            var settled = BigMapBottomRightAreaReader.TryRead(frame, _cultureInfo, _logger);
+            if (ConflictsWithFixedCenter(fixedCenterMap, settled))
+            {
+                throw new RetryException($"切区后仍位于 {settled.MapName}（{settled.AreaName}），不能使用 {fixedCenterMap} 的标定中心");
+            }
+        }
+
         bool waitedMoonCanonLongAnim = false;
         if (isMoonCanon && await WaitForMoonCanonReadyIfNeededAsync())
         {
@@ -163,6 +177,7 @@ internal sealed class AreaSwitchExecutor
                 prev, zoomAfter);
         }
 
+        _logger.LogInformation("切换到区域：{Country}", areaName);
         probe?.RecordSwitchArea();
 
         return result with { ZoomAfter = zoomAfter };
@@ -259,7 +274,8 @@ internal sealed class AreaSwitchExecutor
         throw new Exception($"切换区域[{areaName}]失败");
     }
 
-    private async Task<long> ClickDrawerAreaAsync(Rect rect, int width, int height)
+    private async Task<(long ClickDownTick, BottomRightAreaResult? Area)> ClickDrawerAreaAsync(
+        Rect rect, int width, int height, string? fixedCenterMap = null)
     {
         long clickDownTick = await FastInputHelper.FastClickCaptureAsync(
             _runtime,
@@ -271,9 +287,15 @@ internal sealed class AreaSwitchExecutor
             holdMs: _delays.ClickHoldMs,
             _ct);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.AreaDrawerCloseInitialDelayMs, _ct);
-        bool drawerClosed = await WaitMenuCloseButtonDisappearAsync(_delays.AreaDrawerCloseTimeoutMs);
-        return ConfirmAreaClick(clickDownTick, drawerClosed);
+        var (closed, area) = await WaitMenuCloseButtonDisappearAsync(_delays.AreaDrawerCloseTimeoutMs, fixedCenterMap);
+        return (ConfirmAreaClick(clickDownTick, closed), area);
     }
+
+    internal static bool ConflictsWithFixedCenter(string? expectedMap, BottomRightAreaResult? area)
+        => !string.IsNullOrEmpty(expectedMap)
+           && area is { Kind: BottomRightAreaKind.MatchedKnownArea, MatchMode: "Exact" or "Normalized" }
+           && !string.IsNullOrEmpty(area.MapName)
+           && !string.Equals(area.MapName, expectedMap, StringComparison.Ordinal);
 
     // 区域列表仍打开时，不能按目标区域的标定中心继续拖图或点击。
     internal static long ConfirmAreaClick(long clickDownTick, bool drawerClosed)
@@ -460,7 +482,8 @@ internal sealed class AreaSwitchExecutor
         }
     }
 
-    private async Task<bool> WaitMenuCloseButtonDisappearAsync(int timeoutMs)
+    private async Task<(bool Closed, BottomRightAreaResult? Area)> WaitMenuCloseButtonDisappearAsync(
+        int timeoutMs, string? fixedCenterMap)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
         while (Environment.TickCount64 < deadline)
@@ -472,7 +495,9 @@ internal sealed class AreaSwitchExecutor
                 using var found = ra.Find(_assets.MapCloseButtonWhiteRo);
                 if (GeminiVision.HasPixels(ra) && !found.IsExist())
                 {
-                    return true;
+                    return (true, fixedCenterMap is not null && BigMapBottomRightAreaReader.IsSimplifiedChinese(_cultureInfo)
+                        ? BigMapBottomRightAreaReader.TryRead(ra, _cultureInfo, _logger)
+                        : null);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
@@ -483,6 +508,6 @@ internal sealed class AreaSwitchExecutor
             await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
         }
 
-        return false;
+        return (false, null);
     }
 }

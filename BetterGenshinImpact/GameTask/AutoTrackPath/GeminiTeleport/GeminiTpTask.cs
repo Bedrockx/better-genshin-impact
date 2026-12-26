@@ -286,12 +286,15 @@ internal sealed class GeminiTpTask
                         retryTimes > 0
                             ? OpenBigMapUiUntilAppearAsync(mapName, onOpened: onOpened)
                             : OpenBigMapUiInternalAsync(mapName, onOpened);
-                    (currentZoom, pendingGroundSwitch, bottomRight, latestOcclusions) =
+                    bool dismissedPanel;
+                    (currentZoom, pendingGroundSwitch, bottomRight, latestOcclusions, dismissedPanel) =
                         await ReadZoomAndDetectUndergroundAsync(mapName, openMap, isTeyvat ? frame =>
                         {
                             initialUndergroundFrame?.Dispose();
                             initialUndergroundFrame = frame is null ? null : RetainFrame(frame);
                         } : null);
+                    // 面板可能来自别的任务或手动操作，关闭后画面中心未必是玩家坐标。
+                    alreadyInBigMap |= dismissedPanel;
                 }
                 finally
                 {
@@ -427,7 +430,8 @@ internal sealed class GeminiTpTask
                         WaitMapStableOrTimeoutAsync,
                         probe,
                         knownZoomBefore: currentZoom,
-                        switchKind: AreaSwitchKind.IndependentToTeyvat);
+                        switchKind: AreaSwitchKind.IndependentToTeyvat,
+                        fixedCenterMap: hasNearest ? mapName : null);
                     _lastBigMapOpenedTick = 0;
                     lastAreaSwitch = swRes;
                     currentZoom = swRes.ZoomAfter;
@@ -459,7 +463,7 @@ internal sealed class GeminiTpTask
                         probe,
                         knownZoomBefore: currentZoom,
                         switchKind: AreaSwitchKind.CrossToIndependentMap,
-                        resetIfAlreadySelected: false);
+                        fixedCenterMap: IndependentMapSwitchCenters.ContainsKey(mapName) ? mapName : null);
                     _lastBigMapOpenedTick = 0;
                     lastAreaSwitch = swRes;
                     currentZoom = await PullZoomForEdgeRecognitionAsync(swRes.ZoomAfter);
@@ -2758,11 +2762,17 @@ internal sealed class GeminiTpTask
             }
         }
 
+        await DismissMapOverlayAsync();
+    }
+
+    private Task DismissMapOverlayAsync(Action<ImageRegion>? onDismissed = null)
+    {
+        _ct.ThrowIfCancellationRequested();
         _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-        await _confirmExecutor.WaitForMapOverlayDismissalAsync(
+        return _confirmExecutor.WaitForMapOverlayDismissalAsync(
             100,
             Math.Max(_delays.PopupDismissAfterEscDelayMs + 150, 400),
-            checkTeleportButton: true);
+            checkTeleportButton: true, onDismissed: onDismissed);
     }
 
     private bool IsCurrentlyInBigMapUi()
@@ -3571,7 +3581,7 @@ internal sealed class GeminiTpTask
                    && !string.Equals(bottomRight.MapName, targetMapName, StringComparison.Ordinal)));
 
     private async Task<(double Zoom, bool PendingGroundSwitch,
-        BottomRightAreaResult BottomRightArea, DynamicBigMapOcclusions? InitialOcclusions)>
+        BottomRightAreaResult BottomRightArea, DynamicBigMapOcclusions? InitialOcclusions, bool DismissedPanel)>
         ReadZoomAndDetectUndergroundAsync(
             string? mapName,
             Func<Action<ImageRegion, double?>, Task>? openMap,
@@ -3583,9 +3593,17 @@ internal sealed class GeminiTpTask
         DynamicBigMapOcclusions? initialOcclusions = null;
         bool inBigMap = false;
         bool justOpened = openMap is not null;
+        bool hasPanel = false;
 
         void InspectFrame(ImageRegion frame, double? measuredZoom)
         {
+            inBigMap = true;
+            hasPanel = _assets.HasOpenPanel(frame);
+            if (hasPanel)
+            {
+                return;
+            }
+
             initialOcclusions = BigMapDynamicOcclusionDetector.DetectFrame(frame.SrcMat);
             bottomRight = BigMapBottomRightAreaReader.TryRead(frame, _cultureInfo, _logger);
             bool crossMap = WillForceCrossMapSwitch(bottomRight, mapName);
@@ -3594,7 +3612,6 @@ internal sealed class GeminiTpTask
                 && bottomRight.PriorCenter is not null && bottomRight.PriorRadius > 0
                 ? frame.SrcMat : null);
             zoom = measuredZoom;
-            inBigMap = true;
         }
 
         if (openMap is not null)
@@ -3623,14 +3640,25 @@ internal sealed class GeminiTpTask
             }
         }
 
-        if (ShouldResampleOpenedMap(justOpened, _cultureInfo, bottomRight.Kind, layerUndetermined: false))
+        if (!hasPanel && ShouldResampleOpenedMap(justOpened, _cultureInfo, bottomRight.Kind, layerUndetermined: false))
         {
             await EnsureBigMapInputReadyAsync();
             using var readyFrame = _runtime.CaptureToRectArea();
             TryInspectOpenedMapFrame(readyFrame, InspectFrame);
         }
 
-        return (zoom ?? ReadCurrentZoomLevel(), pendingGroundSwitch, bottomRight, initialOcclusions);
+        bool dismissedPanel = hasPanel;
+        if (hasPanel)
+        {
+            _logger.LogDebug("[GeminiOpen] 大地图已有详情面板，关闭后重新读取缩放和地区");
+            await DismissMapOverlayAsync(frame => InspectFrame(frame, TryGetBigMapZoomLevel(frame)));
+            if (hasPanel)
+            {
+                throw new RetryException("大地图原有面板未关闭或地图已退出，不能继续选点");
+            }
+        }
+
+        return (zoom ?? ReadCurrentZoomLevel(), pendingGroundSwitch, bottomRight, initialOcclusions, dismissedPanel);
     }
 
     internal static bool ShouldResampleOpenedMap(
