@@ -1,11 +1,15 @@
 using BetterGenshinImpact.View.Windows;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Instance;
+using BetterGenshinImpact.Service.Interface;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,9 +26,40 @@ public class SystemControl
         @"(?<!\S)(?:-popupwindow|-screen-(?:width|height)(?:\s*=\s*(?:""[^""]*""|\S+)|\s+(?:""[^""]*""|(?!-)\S+))?)(?=\s|$)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>
+    /// 游戏进程名列表：已绑定 Win32 游戏窗口时只返回该窗口的进程名，否则返回候选进程名（含安装路径中的自定义 exe 名）
+    /// </summary>
+    public static List<string> GetGenshinGameProcessNameList()
+    {
+        if (TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window, Window: Win32GameWindow window })
+        {
+            return [window.ProcessName];
+        }
+
+        List<string> list = ["YuanShen", "GenshinImpact", "Genshin Impact Cloud Game", "Genshin Impact Cloud"];
+        try
+        {
+            var installPath = TaskContext.Instance().Config.GenshinStartConfig.InstallPath;
+            if (!string.IsNullOrEmpty(installPath))
+            {
+                var customName = Path.GetFileNameWithoutExtension(installPath);
+                if (!string.IsNullOrEmpty(customName) && !list.Contains(customName))
+                {
+                    list.Add(customName);
+                }
+            }
+        }
+        catch
+        {
+            /* ignore */
+        }
+
+        return list;
+    }
+
     public static nint FindGenshinImpactHandle()
     {
-        var processNames = TaskContext.Instance().GetGenshinGameProcessNameList();
+        var processNames = GetGenshinGameProcessNameList();
         return FindHandleByProcessName(processNames.ToArray());
     }
 
@@ -38,9 +73,7 @@ public class SystemControl
 
         var cfg = TaskContext.Instance().Config.GenshinStartConfig;
         var workdir = Path.GetDirectoryName(path) ?? "";
-        var arg = BuildGenshinStartArguments(
-            cfg.GenshinStartArgs,
-            InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession);
+        var arg = GetGenshinStartArguments();
 
         if (cfg.StartGameWithCmd)
         {
@@ -80,6 +113,16 @@ public class SystemControl
         return FindGenshinImpactHandle();
     }
 
+    /// <summary>
+    /// 本次启动游戏实际使用的启动参数（子会话会强制覆盖分辨率相关参数）
+    /// </summary>
+    public static string GetGenshinStartArguments()
+    {
+        return BuildGenshinStartArguments(
+            TaskContext.Instance().Config.GenshinStartConfig.GenshinStartArgs,
+            InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession);
+    }
+
     internal static string BuildGenshinStartArguments(string? configuredArguments, bool isChildSession)
     {
         var arguments = configuredArguments?.Trim() ?? string.Empty;
@@ -94,15 +137,24 @@ public class SystemControl
             : $"{arguments} {ChildSessionGenshinStartArgs}";
     }
 
+    /// <summary>
+    /// 调用方实际是在问"现在能不能操作游戏"：
+    /// 输入不依赖前台的运行环境（网页版）恒为 true，否则判断前台窗口是否属于游戏进程
+    /// </summary>
     public static bool IsGenshinImpactActiveByProcess()
     {
+        if (TaskContext.Instance().Runtime?.Window is { RequiresForeground: false })
+        {
+            return true;
+        }
+
         var name = GetActiveProcessName();
         if (string.IsNullOrEmpty(name))
         {
             return false;
         }
 
-        var processNames = TaskContext.Instance().GetGenshinGameProcessNameList();
+        var processNames = GetGenshinGameProcessNameList();
         return processNames.Any(p => string.Equals(p, name, StringComparison.OrdinalIgnoreCase));
     }
     
@@ -191,6 +243,44 @@ public class SystemControl
         }
     }
 
+    /// <summary>
+    /// 用 PROCESS_QUERY_LIMITED_INFORMATION 读取进程的 exe 完整路径，失败返回 null
+    /// </summary>
+    public static string? GetProcessImagePath(int pid)
+    {
+        try
+        {
+            using var hProcess = Kernel32.OpenProcess(new ACCESS_MASK(Kernel32.ProcessAccess.PROCESS_QUERY_LIMITED_INFORMATION), false, (uint)pid);
+            if (hProcess.IsInvalid)
+            {
+                return null;
+            }
+
+            var path = new StringBuilder(1024);
+            var size = (uint)path.Capacity;
+            return Kernel32.QueryFullProcessImageName(hProcess, 0, path, ref size) ? path.ToString() : null;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 窗口所属进程的 exe 完整路径，失败返回 null
+    /// </summary>
+    public static string? GetProcessImagePath(nint hWnd)
+    {
+        if (hWnd == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        _ = User32.GetWindowThreadProcessId(hWnd, out var pid);
+        return pid == 0 ? null : GetProcessImagePath((int)pid);
+    }
+
     public static Process? GetProcessByHandle(nint hWnd)
     {
         try
@@ -251,19 +341,19 @@ public class SystemControl
         User32.SetForegroundWindow(hWnd);
     }
 
+    /// <summary>
+    /// 让当前游戏窗口进入可操作状态，具体行为由运行环境决定（网页版只从最小化还原，不抢前台）
+    /// </summary>
     public static void ActivateWindow()
     {
-        if (!TaskContext.Instance().IsInitialized)
-        {
-            throw new Exception("请先启动BetterGI");
-        }
-
-        ActivateWindow(TaskContext.Instance().GameHandle);
+        var runtime = TaskContext.Instance().Runtime ?? throw new Exception("请先启动BetterGI");
+        runtime.Window.Activate();
     }
-    public static void RestartApplication(string[] newArgs)
+    public static void RestartApplication(string[] newArgs, bool graceful = false)
     {
         // 获取当前程序路径
-        string exePath = Process.GetCurrentProcess().MainModule.FileName;
+        using var currentProcess = Process.GetCurrentProcess();
+        string exePath = currentProcess.MainModule!.FileName;
 
         // 构建参数字符串
         var restartArgs = new List<string>(newArgs);
@@ -277,24 +367,34 @@ public class SystemControl
         {
             restartArgs.Add(CommandLineOptions.InstanceArgument);
             restartArgs.Add("webview");
+            restartArgs.Add(CommandLineOptions.InstanceNameArgument);
+            restartArgs.Add(InstanceBootstrap.Current.Context.InstanceName ?? string.Empty);
         }
         restartArgs.Add(CommandLineOptions.RestartFromProcessIdArgument);
         restartArgs.Add(Environment.ProcessId.ToString());
+
+        // 新进程会立即读取 config.json，先写入防抖窗口内尚未落盘的配置改动
+        App.GetService<IConfigService>()?.Flush();
 
         // 启动新进程
         var startInfo = new ProcessStartInfo
         {
             FileName = exePath,
+            WorkingDirectory = AppContext.BaseDirectory,
             UseShellExecute = false
         };
         foreach (var argument in restartArgs)
         {
             startInfo.ArgumentList.Add(argument);
         }
-        Process.Start(startInfo);
+        using var restartedProcess = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("无法启动重启后的程序。");
 
         // 关闭当前程序
-        Environment.Exit(0);
+        if (graceful)
+            System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(() => System.Windows.Application.Current.Shutdown()));
+        else
+            Environment.Exit(0);
     }
     public static void FocusWindow(nint hWnd)
     {
@@ -376,12 +476,31 @@ public class SystemControl
     //     // TODO：点完之后有个15s的倒计时，好像不处理也没什么问题，直接睡个20s吧
     //     Thread.Sleep(20000);
     // }
+    /// <summary>
+    /// 关闭当前运行环境的游戏。保留为静态入口：OneDragonFlowViewModel 也会被直接 new，无法构造注入
+    /// </summary>
     public static void CloseGame()
+    {
+        var service = App.GetService<GameRuntimeService>();
+        if (service != null)
+        {
+            service.CloseGame();
+        }
+        else
+        {
+            CloseGameProcesses();
+        }
+    }
+
+    /// <summary>
+    /// 结束同一 Windows Session 中的原神进程，由 Win32RuntimeProvider 调用
+    /// </summary>
+    public static void CloseGameProcesses()
     {
         try
         {
             var currentSessionId = Process.GetCurrentProcess().SessionId;
-            var processNames = TaskContext.Instance().GetGenshinGameProcessNameList();
+            var processNames = GetGenshinGameProcessNameList();
             var processes = new List<Process>();
             foreach (var name in processNames)
             {
