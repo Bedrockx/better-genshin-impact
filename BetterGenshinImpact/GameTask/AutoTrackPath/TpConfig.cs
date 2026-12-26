@@ -12,6 +12,24 @@ public partial class TpConfig : ObservableValidator
     public const int MaxTeleportOperationDelayMilliseconds = 100;
     public const int DefaultTeleportOperationDelayMilliseconds = 20;
 
+    /// <summary>仅替换传送流程，地图追踪的拖图和标点仍使用原有实现。</summary>
+    [ObservableProperty]
+    private bool _useGeminiTeleport;
+
+    partial void OnUseGeminiTeleportChanged(bool value)
+    {
+        // 启用时就订阅导航消息，首个传送可复用开图前的位置先验。
+        BetterGI.Plugin.GeminiTeleport.NavigationPositionCache.Invalidate();
+        if (value)
+        {
+            BetterGI.Plugin.GeminiTeleport.TeyvatFlannIndexCache.Resume();
+        }
+        else
+        {
+            BetterGI.Plugin.GeminiTeleport.TeyvatFlannIndexCache.Suspend();
+        }
+    }
+
     [ObservableProperty]
     private bool _mapZoomEnabled = true; // 地图缩放开关
 
