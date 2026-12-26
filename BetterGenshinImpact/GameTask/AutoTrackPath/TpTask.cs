@@ -3741,6 +3741,7 @@ public class TpTask
         ct.ThrowIfCancellationRequested();
         worldRect = default;
         zoom = GetBigMapZoomLevel(frame);
+        // 合入网络定位时复用标记导航刚读取的缩放值，避免在同一帧重复识别滑块。
         var positioning = new BigMapPositioning(_tpConfig, Logger);
         var located = zoom is >= .95 and <= 6.05 && TryGetBigMapRect(frame,
             positioning.CanUseLandmarks(frame) ? zoom : null, positioning, mapName, out worldRect);

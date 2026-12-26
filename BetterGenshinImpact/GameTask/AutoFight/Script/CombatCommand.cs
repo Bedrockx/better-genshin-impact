@@ -208,6 +208,7 @@ public class CombatCommand
             // 阿蕾奇诺普攻特化触发器：a(时间) 先试特化分派，命中（阿蕾奇诺 + A 动作）则执行特化状态机，不再走普通左移走位
             if (AvatarSpecialAction.ExecuteSpecializedAction(avatar, "A", avatar.Name, new ActionArgs(Ms: ms)))
             {
+                // 合入共享战技冷却后，此分支应返回 null。普攻特化已完成，没有新的战技施放记录。
                 return null;
             }
             avatar.Walk("a", ms);

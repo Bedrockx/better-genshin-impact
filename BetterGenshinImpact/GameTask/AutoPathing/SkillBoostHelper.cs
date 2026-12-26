@@ -1286,6 +1286,7 @@ public partial class PathExecutor
                         && (DateTime.UtcNow - _lastLandingTime).TotalSeconds >= AnastasyaStuckCooldownSeconds)
                     {
                         Logger.LogInformation("自动赶路：安娜丝塔夏启动赶路");
+                        // 合入共享战技冷却后，长按前调用 BeginAttempt，并将同一次施放记录传给下方 ApplyFallback。
                         var skillAttempt = ESkillCdTracker.BeginAttempt(avatar.Name);
                         await SimulateHoldActionAsync(GIActions.ElementalSkill, AnastasyaESkillHoldMs, ct);
                         // 安娜丝塔夏 E 冷却固定 15 秒，通过 CdFallbackMap + combat_avatar.json 配置兜底。
