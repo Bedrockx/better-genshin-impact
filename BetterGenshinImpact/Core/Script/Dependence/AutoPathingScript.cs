@@ -76,6 +76,7 @@ public class AutoPathingScript
             var json = await new LimitedFile(_rootPath).ReadTextAsync(path, token);
             var task = PathingTask.BuildFromJson(json);
             token.ThrowIfCancellationRequested();
+            using var waitScope = new TaskWaitScope(token);
             await ExecutePathing(task, token);
         }
         catch (Exception e) when (linkedCts.IsCancellationRequested && e is OperationCanceledException or NormalEndException)

@@ -1,6 +1,8 @@
 using BetterGenshinImpact.Core.Input;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using BetterGenshinImpact.GameTask.AutoPathing.Suspend;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
@@ -47,51 +49,50 @@ public class TaskControl
         return (state & 0x8000) != 0;
     }
 
-    public static void TrySuspend()
+    public static void TrySuspend() => TrySuspend(TaskWaitScope.CurrentToken);
+
+    // 局部任务取消时只退出本次等待，不能替其他任务解除手动暂停。
+    public static void TrySuspend(CancellationToken cancellationToken)
     {
-        
-        var first = true;
-        //此处为了记录最开始的暂停状态
-        var isSuspend = RunnerContext.Instance.IsSuspend;
-        while (RunnerContext.Instance.IsSuspend)
+        var runner = RunnerContext.Instance;
+        if (!runner.IsSuspend) return;
+        if (!cancellationToken.CanBeCanceled) cancellationToken = TaskWaitScope.CurrentToken;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var suspended = new List<ISuspendable>();
+        runner.StopAutoPick();
+        try
         {
-            if (first)
+            // 使快捷键本身释放。
+            Task.Delay(300, cancellationToken).GetAwaiter().GetResult();
+            foreach (User32.VK key in Enum.GetValues(typeof(User32.VK)))
             {
-                RunnerContext.Instance.StopAutoPick();
-                //使快捷键本身释放
-                Thread.Sleep(300);
-                foreach (User32.VK key in Enum.GetValues(typeof(User32.VK)))
+                if (IsKeyPressed(key))
                 {
-                    // 检查键是否被按下
-                    if (IsKeyPressed(key)) // 强制转换 VK 枚举为 int
-                    {
-                        Logger.LogWarning($"解除{key}的按下状态.");
-                        InputHub.Foreground.Keyboard.KeyUp(key);
-                    }
+                    Logger.LogWarning($"解除{key}的按下状态.");
+                    InputHub.Foreground.Keyboard.KeyUp(key);
                 }
-
-                Logger.LogWarning("快捷键触发暂停，等待解除");
-                foreach (var item in RunnerContext.Instance.SuspendableDictionary)
-                {
-                    item.Value.Suspend();
-                }
-
-                first = false;
             }
 
-            Thread.Sleep(1000);
-        }
-
-        //从暂停中解除
-        if (isSuspend)
-        {
-            Logger.LogWarning("暂停已经解除");
-            RunnerContext.Instance.ResumeAutoPick();
-            foreach (var item in RunnerContext.Instance.SuspendableDictionary)
+            Logger.LogWarning("快捷键触发暂停，等待解除");
+            foreach (var item in runner.SuspendableDictionary.Values)
             {
-                item.Value.Resume();
+                if (item.IsSuspended) continue;
+                item.Suspend();
+                suspended.Add(item);
             }
+
+            while (runner.IsSuspend)
+                Task.Delay(1000, cancellationToken).GetAwaiter().GetResult();
         }
+        finally
+        {
+            runner.ResumeAutoPick();
+            foreach (var item in suspended)
+                item.Resume();
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        Logger.LogWarning("暂停已经解除");
     }
 
     private static void CheckAndActivateGameWindow()
@@ -160,7 +161,7 @@ public class TaskControl
                 throw new NormalEndException("取消自动任务");
             }
 
-            TrySuspend();
+            TrySuspend(ct);
             CheckAndActivateGameWindow();
         }, TimeSpan.FromSeconds(1), 100);
         Thread.Sleep(millisecondsTimeout);
@@ -189,7 +190,7 @@ public class TaskControl
                 throw new NormalEndException("取消自动任务");
             }
 
-            TrySuspend();
+            TrySuspend(ct);
             CheckAndActivateGameWindow();
         }, TimeSpan.FromSeconds(1), 100);
         await Task.Delay(millisecondsTimeout, ct);
