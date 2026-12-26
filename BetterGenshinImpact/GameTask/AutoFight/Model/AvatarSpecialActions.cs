@@ -970,6 +970,16 @@ public static class AvatarSpecialAction
         }
     }
 
+    internal static void WaitForMizukiInput(RunnerContext runner, CancellationToken ct)
+    {
+        while (runner.IsSuspend)
+            Task.Delay(MizukiFrameIntervalMs, ct).GetAwaiter().GetResult();
+        ct.ThrowIfCancellationRequested();
+    }
+
+    internal static bool CanSendMizukiInput(RunnerContext runner, CancellationToken ct)
+        => !runner.IsSuspend && !ct.IsCancellationRequested;
+
     /// <summary>
     /// 梦见月瑞希长按 E 特化：启动后低头前进，使用红箭头反馈进行索敌。
     /// </summary>
@@ -993,18 +1003,19 @@ public static class AvatarSpecialAction
             try
             {
                 // 启动前先执行一次 OCR，并将本次特化的 E CD 按固定 15 秒登记。
-                avatar.Ct.ThrowIfCancellationRequested();
+                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
                 InitializeMizukiESkillCd(avatar);
-                TrySuspend();
-                avatar.Ct.ThrowIfCancellationRequested();
+                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
 
                 // 梦见月特化启动：先大幅低头，再无条件点按一次 E，避免 E 的启动动画吞掉低头输入。
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
                 Logger.LogInformation("梦见月瑞希特化：已发送初始低头输入，幅度 {Pixels}",
                     (int)(MizukiLookDownPixels * dpi));
                 Sleep(50, avatar.Ct);
+                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                 Sleep(50, avatar.Ct);
+                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 wDown = true;
 
@@ -1119,7 +1130,7 @@ public static class AvatarSpecialAction
                                 }
 
                                 // 红箭头存在时，每帧都使用与启动阶段相同的大力度下压，确保持续保持低头。
-                                if (!RunnerContext.Instance.IsSuspend && !avatar.Ct.IsCancellationRequested)
+                                if (CanSendMizukiInput(RunnerContext.Instance, avatar.Ct))
                                 {
                                     InputHub.Foreground.Mouse.MoveMouseBy(
                                         horizontalStep, (int)(MizukiLookDownPixels * dpi));
@@ -1131,7 +1142,7 @@ public static class AvatarSpecialAction
                                 // 无红箭头时重置反馈基准，并向右旋转 300 单位，同时保持初始力度持续低头。
                                 lastAngle = null;
                                 emaActualDegrees = 0;
-                                if (!RunnerContext.Instance.IsSuspend && !avatar.Ct.IsCancellationRequested)
+                                if (CanSendMizukiInput(RunnerContext.Instance, avatar.Ct))
                                     InputHub.Foreground.Mouse.MoveMouseBy(
                                         (int)(MizukiNoArrowRotatePixels * dpi),
                                         (int)(MizukiLookDownPixels * dpi));
@@ -1170,7 +1181,7 @@ public static class AvatarSpecialAction
                                     break;
                                 }
 
-                                if (!avatar.Ct.IsCancellationRequested)
+                                if (CanSendMizukiInput(RunnerContext.Instance, avatar.Ct))
                                 {
                                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                                     wDown = true;
@@ -1209,16 +1220,16 @@ public static class AvatarSpecialAction
                 try
                 {
                     var cleanupStart = DateTime.UtcNow;
-                    while (!avatar.Ct.IsCancellationRequested && (DateTime.UtcNow - cleanupStart).TotalSeconds < 2)
+                    while (CanSendMizukiInput(RunnerContext.Instance, avatar.Ct) && (DateTime.UtcNow - cleanupStart).TotalSeconds < 2)
                     {
                         using var capture = CaptureToRectArea();
-                        if (!MizukiDashAtSecondPlaceExist(capture) || avatar.Ct.IsCancellationRequested)
+                        if (!MizukiDashAtSecondPlaceExist(capture) || !CanSendMizukiInput(RunnerContext.Instance, avatar.Ct))
                         {
                             break;
                         }
 
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                        Sleep(MizukiFrameIntervalMs);
+                        Task.Delay(MizukiFrameIntervalMs, avatar.Ct).GetAwaiter().GetResult();
                     }
                 }
                 catch (OperationCanceledException)
@@ -1226,7 +1237,7 @@ public static class AvatarSpecialAction
                     // 任务取消时优先退出清理流程，避免阻塞任务结束。
                 }
 
-                if (!avatar.Ct.IsCancellationRequested)
+                if (CanSendMizukiInput(RunnerContext.Instance, avatar.Ct))
                 {
                     // 点按 E 退出技能后再额外点击一次中键，回正视角。
                     InputHub.Foreground.Mouse.MiddleButtonClick();
