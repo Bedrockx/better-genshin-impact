@@ -531,9 +531,16 @@ public class AutoFightJsonTask : ISoloTask
 
     private void RestoreRedArrowView()
     {
-        if (!_lastRedArrowAim) return;
-        _lastRedArrowAim = false;
-        InputHub.Foreground.Mouse.MiddleButtonClick();
+        if (ConsumeRedArrowReset(ref _lastRedArrowAim, RunnerContext.Instance.IsSuspend))
+            InputHub.Foreground.Mouse.MiddleButtonClick();
+    }
+
+    // 暂停时只清除低头标志，不向暂停界面发送中键，也不把本次回正留到下一场战斗。
+    internal static bool ConsumeRedArrowReset(ref bool lowered, bool paused)
+    {
+        bool reset = lowered && !paused;
+        lowered = false;
+        return reset;
     }
 
     /// <summary>执行单个 JSON 动作节点</summary>
@@ -683,6 +690,9 @@ public class AutoFightJsonTask : ISoloTask
         {
             if (RunnerContext.Instance.IsSuspend)
             {
+                // 恢复后重新取角度，暂停期间的变化不能算作上次旋转的反馈。
+                lastAngle = null;
+                emaActual = 0;
                 await Task.Delay(RedArrowStepIntervalMs, ct);
                 continue;
             }
