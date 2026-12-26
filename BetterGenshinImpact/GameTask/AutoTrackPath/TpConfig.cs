@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 
@@ -87,23 +88,49 @@ public partial class TpConfig : ObservableValidator
         }
     }
     
-    [ObservableProperty]
-    [NotifyDataErrorInfo]
+    // 区分显式填写的 20 ms 和缺省值，读取顺序不影响优先级。毫秒数优先，其次是倍率，最后是旧拖图步进。
+    private int? _teleportOperationDelayMilliseconds;
+    private int _legacyStepIntervalMilliseconds = DefaultTeleportOperationDelayMilliseconds;
+
     [Range(MinTeleportOperationDelayMilliseconds, MaxTeleportOperationDelayMilliseconds, ErrorMessage = "恰当的传送操作间隔:2-100")]
-    private int _teleportOperationDelayMilliseconds = DefaultTeleportOperationDelayMilliseconds; // 传送操作速度基准间隔，单位：ms
+    public int TeleportOperationDelayMilliseconds
+    {
+        get => _teleportOperationDelayMilliseconds ?? _legacyStepIntervalMilliseconds;
+        set
+        {
+            if (SetProperty(ref _teleportOperationDelayMilliseconds, NormalizeDelayMilliseconds(value), validate: true))
+            {
+                OnPropertyChanged(nameof(TeleportOperationDelayPercentage));
+            }
+        }
+    }
+
+    private static int NormalizeDelayMilliseconds(int value) =>
+        value is < MinTeleportOperationDelayMilliseconds or > MaxTeleportOperationDelayMilliseconds
+            ? DefaultTeleportOperationDelayMilliseconds
+            : value;
 
     [JsonIgnore]
     public int TeleportOperationDelayPercentage =>
         TeleportOperationDelayMilliseconds * 100 / DefaultTeleportOperationDelayMilliseconds;
 
-    partial void OnTeleportOperationDelayMillisecondsChanged(int value)
+    // 1226.2 的倍率只在读取旧配置时使用。忽略无效值，避免单个旧字段影响整份配置的加载。
+    [JsonPropertyName("teleportOperationDelayMultiplier")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public JsonElement LegacyTeleportOperationDelayMultiplier
     {
-        if (value is < MinTeleportOperationDelayMilliseconds or > MaxTeleportOperationDelayMilliseconds)
+        get => default;
+        init
         {
-            TeleportOperationDelayMilliseconds = DefaultTeleportOperationDelayMilliseconds;
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double multiplier)
+                && double.IsFinite(multiplier) && multiplier > 0)
+            {
+                // 沿用旧版的中点取偶，先限制到当前滑块范围再转型，避免极大倍率溢出。
+                double milliseconds = Math.Round(DefaultTeleportOperationDelayMilliseconds * multiplier);
+                _teleportOperationDelayMilliseconds ??= (int)Math.Clamp(milliseconds,
+                    MinTeleportOperationDelayMilliseconds, MaxTeleportOperationDelayMilliseconds);
+            }
         }
-
-        OnPropertyChanged(nameof(TeleportOperationDelayPercentage));
     }
 
     /// <summary>
@@ -115,16 +142,13 @@ public partial class TpConfig : ObservableValidator
         get => 0;
         set
         {
-            if (value == 0)
+            if (value != 0)
             {
-                return;
+                _legacyStepIntervalMilliseconds = NormalizeDelayMilliseconds(value);
             }
-
-            TeleportOperationDelayMilliseconds = value is < MinTeleportOperationDelayMilliseconds or > MaxTeleportOperationDelayMilliseconds
-                ? DefaultTeleportOperationDelayMilliseconds
-                : value;
         }
     }
+
     [ObservableProperty]
     [NotifyDataErrorInfo] 
     [Range(1.0, 6.0)]
