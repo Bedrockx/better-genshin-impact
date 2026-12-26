@@ -61,6 +61,10 @@ public class AutoFightParam : BaseTaskParam
     
     public bool QinDoublePickUp { get; set; } = false;
     public static bool SwimmingEnabled  { get; set; } = false;
+    /// <summary>
+    /// 幽境危战 JSON 策略开局准备：等待 1800ms 后识别队伍，识别完成后前进 1200ms 再开始战斗。
+    /// </summary>
+    public bool PreBattlePreparationEnabled { get; set; } = false;
     public bool EnableCombatTargeting { get; set; } = false;
     public int TargetingDetectionInterval { get; set; } = 50;
     public bool DrawRecognitionResults { get; set; } = true;
