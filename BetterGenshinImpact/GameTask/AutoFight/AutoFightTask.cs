@@ -736,8 +736,14 @@ public class AutoFightTask : ISoloTask
                             
                             // 等待下落攻击和聚怪拾取动作彻底结束
                             await Delay(1500, ct);
-                            // 截图并更新技能最新冷却时间
-                            picker.AfterUseSkill();
+                            // 仅在长 E 明确就绪时等待 500ms 重试一次，识别未知时不重复输入。
+                            if (picker.AfterKazuhaPickup())
+                            {
+                                await Delay(500, ct);
+                                await SimulateHoldElementalSkillAsync(800, ct);
+                                await SimulateMouseLeftClickLoopAsync(6, ct);
+                                picker.AfterKazuhaPickup();
+                            }
                         }
                     }
                     else
