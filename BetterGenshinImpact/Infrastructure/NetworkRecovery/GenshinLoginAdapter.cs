@@ -66,7 +66,14 @@ public sealed class GenshinLoginAdapter : ILoginAdapter
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var screen = TaskControl.CaptureToRectArea();
-            var matches = screen.FindMulti(RecognitionObject.Ocr(0, 0, screen.Width, screen.Height));
+            if (Bv.IsInMainUi(screen)) return true;
+
+            // 在同一帧复核弹窗，只点击屏幕中下部的弹窗按钮。
+            using var error = screen.Find(RecognitionObject.OcrMatch(
+                screen.Width / 4, screen.Height / 4, screen.Width / 2, screen.Height / 2, NetworkErrorTexts));
+            if (!error.IsExist()) return false;
+            var matches = screen.FindMulti(RecognitionObject.Ocr(
+                screen.Width / 4, screen.Height / 2, screen.Width / 2, screen.Height / 3));
             try
             {
                 foreach (var match in matches)
