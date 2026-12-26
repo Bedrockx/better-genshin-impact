@@ -1464,4 +1464,84 @@ public partial class PathExecutor
             throw new HandledException("达成结束条件，结束地图追踪");
         }
     }
+
+    /// <summary>
+    /// 轻量级移动到目标点：循环截图 → 判断坐标 → 朝向目标点 → 按住 W 前进，直到到达目标点附近或超时
+    /// 供战斗中回点等场景使用，不依赖 PathExecutor 实例状态（无切人/疾跑/赶路/卡死脱困/异常界面处理等重逻辑）
+    /// </summary>
+    /// <param name="waypoint">目标点</param>
+    /// <param name="timeoutMs">整段动作（转向+移动）的总超时预算，毫秒</param>
+    /// <param name="ct">取消令牌</param>
+    /// <returns>是否成功到达目标点附近</returns>
+    public static async Task<bool> MoveToTargetLightweight(WaypointForTrack waypoint, int timeoutMs, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (timeoutMs <= 0) return false;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(timeoutMs);
+        var token = timeout.Token;
+        var rotateTask = new CameraRotateTask(token);
+        var startTime = DateTime.UtcNow;
+        var forwardHeld = false;
+        try
+        {
+
+            // 先获取当前位置并转向目标点
+            Point2f position;
+            using (var screen = CaptureToRectArea())
+            {
+                position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+            }
+            if (position == new Point2f()) return false;
+            if (Navigation.GetDistance(waypoint, position) < 4) return true;
+
+            var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
+            // 转向每次等待 50 毫秒，保留原有最多 50 次的限制。
+            var maxTries = Math.Clamp(timeoutMs / 50 - 1, 0, 50);
+            var rotated = await rotateTask.WaitUntilRotatedTo(targetOrientation, 2, maxTries);
+            token.ThrowIfCancellationRequested();
+            if (!rotated || (DateTime.UtcNow - startTime).TotalMilliseconds >= timeoutMs) return false;
+
+            // 按住 W 前进
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+            forwardHeld = true;
+            while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
+            {
+                await Delay(50, token);
+                using var screen = CaptureToRectArea();
+                position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+                token.ThrowIfCancellationRequested();
+                if (position == new Point2f()) return false;
+
+                if (Navigation.GetDistance(waypoint, position) < 4)
+                {
+                    Logger.LogDebug("回点移动：到达目标点附近");
+                    return true;
+                }
+
+                // 边走边转向目标点
+                var currentOrientation = Navigation.GetTargetOrientation(waypoint, position);
+                rotateTask.RotateToApproach(currentOrientation, screen);
+            }
+            return false;
+        }
+        catch (NormalEndException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or NormalEndException
+                                   && !ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            Logger.LogWarning("回点移动：总时长超过 {TimeoutMs} 毫秒，超时结束", timeoutMs);
+            return false;
+        }
+        finally
+        {
+            if (forwardHeld)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+            }
+        }
+    }
 }
