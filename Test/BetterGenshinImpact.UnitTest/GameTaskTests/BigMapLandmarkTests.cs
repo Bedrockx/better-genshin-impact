@@ -590,6 +590,29 @@ public class BigMapLandmarkTests
         Assert.Null(locator.EstimateGrid(icons, 1920, double.NaN, 2, out _));
     }
 
+    // 第二组的比例为 18/19，超出最终验收范围，但仍需参与三点消歧。
+    [Fact]
+    public void RejectSparseNetworkWithDistantCompetingPair()
+    {
+        List<MapLandmark> icons =
+        [
+            new(LandmarkKind.Waypoint, 240, 540),
+            new(LandmarkKind.Waypoint, 330, 558),
+            new(LandmarkKind.Waypoint, 1680, 540)
+        ];
+        GiTpPosition[] Group(double scale, int center, string prefix) =>
+            icons.Select((p, i) => new GiTpPosition
+            {
+                Id = prefix + i, Type = "TeleportWaypoint",
+                Position = [(decimal)((540 - p.Y) / scale), 0, (decimal)(center + (960 - p.X) / scale)]
+            }).ToArray();
+
+        var first = Group(1, 0, "A");
+        var second = Group(18d / 19, 4000, "B");
+        Assert.NotNull(new LandmarkLocator(first).EstimateGrid(icons, 1920, 2, 2, out _));
+        Assert.Null(new LandmarkLocator(first.Concat(second)).EstimateGrid(icons, 1920, 2, 2, out _));
+    }
+
     // 同一组图标可对应两处不同地点时应拒绝定位。
     [Fact]
     public void RejectAmbiguousLandmarkNetworks()

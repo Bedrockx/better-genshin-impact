@@ -101,21 +101,24 @@ internal sealed class LandmarkLocator
         int seedCount = Math.Min(24, seeds.Count);
         for (int i = 0; i < seedCount; i++)
         {
-            var (first, second, length) = seeds[i * seeds.Count / seedCount];
+            var (first, second, _) = seeds[i * seeds.Count / seedCount];
             var a = icons[first];
             var b = icons[second];
             double dx = a.X - b.X, dy = a.Y - b.Y;
-            double tolerance = (.05 * length + 5) / prior;
+            // 按最小允许比例反推两轴搜索范围，保留点对校验允许的 4 像素残差。
+            double minScale = (1 - SearchScaleDeviation) * prior;
+            double toleranceX = (SearchScaleDeviation * Math.Abs(dx) + 4) / minScale;
+            double toleranceY = (SearchScaleDeviation * Math.Abs(dy) + 4) / minScale;
             foreach (var p in _points)
             {
                 if (!Compatible(p, a)) continue;
                 double expectedX = p.X + dx / prior;
-                for (int j = LowerBound(expectedX - tolerance); j < _points.Length && _points[j].X <= expectedX + tolerance; j++)
+                for (int j = LowerBound(expectedX - toleranceX); j < _points.Length && _points[j].X <= expectedX + toleranceX; j++)
                 {
                     var q = _points[j];
                     if (!Compatible(q, b)) continue;
                     double vx = q.X - p.X, vy = q.Y - p.Y;
-                    if (Math.Abs(vy - dy / prior) > tolerance) continue;
+                    if (Math.Abs(vy - dy / prior) > toleranceY) continue;
                     double k = (dx * vx + dy * vy) / (vx * vx + vy * vy);
                     if (!double.IsFinite(k) || Math.Abs(k / prior - 1) > SearchScaleDeviation ||
                         Math.Abs(dx - k * vx) > 4 || Math.Abs(dy - k * vy) > 4) continue;
