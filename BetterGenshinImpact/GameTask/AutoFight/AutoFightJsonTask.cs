@@ -664,6 +664,21 @@ public class AutoFightJsonTask : ISoloTask
         }
     }
 
+    // 后台截图不能进入无参暂停等待，动作结束时只取消本次旋转。
+    internal static async Task<Mat> CaptureRedArrowAsync(Func<Mat?> capture, RunnerContext runner, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt <= 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            while (runner.IsSuspend)
+                await Task.Delay(RedArrowStepIntervalMs, ct);
+
+            if (capture() is { } image) return image;
+            if (attempt > 0) await Task.Delay(30, ct);
+        }
+        throw new Exception("尝试多次后,截图失败!");
+    }
+
     /// <summary>
     /// 红箭头对准循环：动作执行期间持续旋转视角，使顶部（-90°）对准红箭头。
     /// 旋转逻辑参考恰斯卡特化：独立异步旋转环（每 100ms 一步）。
@@ -697,7 +712,10 @@ public class AutoFightJsonTask : ISoloTask
                 continue;
             }
 
-            using (var capture = CaptureToRectArea())
+            var source = TaskContext.Instance().Runtime?.Capture
+                         ?? throw new InvalidOperationException("截图器未初始化!");
+            var image = await CaptureRedArrowAsync(() => CaptureGameImageNoRetry(source), RunnerContext.Instance, ct);
+            using (var capture = new CaptureContent(image, 0, 0).CaptureRectArea)
             {
                 var angles = AvatarRecognition.FindRedArrowAngles(capture);
                 if (angles.Count > 0)
