@@ -190,7 +190,8 @@ internal static class BigMapRegionMatcher
         using var ownedQueryCache = queryCache is null ? new SiftQueryCache(greyBigMapMat) : null;
         var query = (queryCache ?? ownedQueryCache!).Get(4);
         var match = query.MatchPosition(merged.KeyPointArray, mergedDescriptor, includeRect);
-        if (!match.Center.IsEmpty() || !allowOneNnFallback)
+        // 单邻居只能提供拖动中的中心估计，无法生成供点击校验的视口。
+        if (!match.Center.IsEmpty() || !allowOneNnFallback || includeRect)
         {
             return match;
         }
@@ -515,8 +516,7 @@ internal static class BigMapRegionMatcher
 
         // 跨越投影奇点或跨黑沟外推产生明显梯形/旋转畸变时，不能把外接框当作可靠点击框。
         bool validQuad = t is > 0 and < 1 && u is > 0 and < 1 && IsAxisAlignedViewportQuad(corners);
-        var rect = validQuad ? Cv2.BoundingRect(corners) : default;
-        return (center, rect);
+        return validQuad ? (center, Cv2.BoundingRect(corners)) : default;
     }
 
     internal static bool IsAxisAlignedViewportQuad(Point2f[] corners)
