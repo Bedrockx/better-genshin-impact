@@ -247,8 +247,7 @@ public partial class PathExecutor
                             ct.ThrowIfCancellationRequested();
                             if (!waypoint.MarkerFacingOnly) await BeforeMoveCloseToTarget(waypoint);
 
-                            // 标记段已通过波纹微调，保留前置处理和后续动作。
-                            if (!waypoint.UseMapMarker && IsTargetPoint(waypoint))
+                            if (IsTargetPoint(waypoint))
                             {
                                 await MoveCloseTo(waypoint);
                             }
@@ -342,7 +341,7 @@ public partial class PathExecutor
         }
     }
 
-    private bool IsTargetPoint(WaypointForTrack waypoint)
+    internal static bool IsTargetPoint(WaypointForTrack waypoint)
     {
         // 方位点不需要接近
         if (waypoint.Type == WaypointType.Orientation.Code || waypoint.Action == ActionEnum.UpDownGrabLeaf.Code)
@@ -799,13 +798,8 @@ public partial class PathExecutor
         ct.ThrowIfCancellationRequested();
         var runtime = TaskContext.Instance().Runtime ?? throw new InvalidOperationException("游戏运行环境未绑定。");
         MapMarkerNavigation.CheckBinding(runtime, ct);
-        // 本分支的 TaskControl.TrySuspend 同步等待全局暂停标志。停止当前任务时解除等待，
-        // 让开图、缩放等已有操作也能退出，不影响随后绑定的新运行环境。
-        using var registration = ct.Register(() =>
-        {
-            if (ReferenceEquals(TaskContext.Instance().Runtime, runtime) && RunnerContext.Instance.IsSuspend)
-                RunnerContext.Instance.IsSuspend = false;
-        });
+        // 只中断本次导航调用链中的暂停等待，不解除全局手动暂停。
+        using var waitScope = new TaskWaitScope(ct);
 
         runtime.Input.ReleaseAll();
         try
@@ -1170,7 +1164,7 @@ public partial class PathExecutor
         }
     }
 
-    private async Task MoveCloseTo(WaypointForTrack waypoint)
+    private async Task ApproachTarget(WaypointForTrack waypoint)
     {
         Point2f position;
         int targetOrientation;
@@ -1208,6 +1202,12 @@ public partial class PathExecutor
         }
 
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+    }
+
+    private async Task MoveCloseTo(WaypointForTrack waypoint)
+    {
+        // 标记段已通过波纹微调，只复用到达停顿，不能再按前进键。
+        if (!waypoint.UseMapMarker) await ApproachTarget(waypoint);
 
         // 到达目的地后停顿
         await Delay(PartyConfig.ArriveTargetDelayMs, ct);
