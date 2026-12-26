@@ -23,6 +23,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using Vanara.PInvoke;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoFight.Model;
@@ -39,6 +40,45 @@ public class CombatScenes : IDisposable
 
     // 地图追踪会复用缓存的队伍，同一队伍上的不同路线各自传递取消信号。
     internal AsyncLocal<CancellationToken?> PathingToken { get; } = new();
+
+    // 简易策略可跨多个节点按下和松开按键，只清理本次路线按下的键。
+    internal AsyncLocal<PathingKeys?> HeldPathingKeys { get; } = new();
+
+    internal sealed class PathingKeys(CancellationToken ct) : IDisposable
+    {
+        private readonly HashSet<User32.VK> _held = [];
+
+        public void Down(User32.VK key)
+        {
+            if (!InputHub.Foreground.IsKeyDown(key))
+            {
+                _held.Add(key);
+            }
+            InputHub.Foreground.Keyboard.KeyDown(key);
+        }
+
+        public void Up(User32.VK key)
+        {
+            InputHub.Foreground.Keyboard.KeyUp(key);
+            _held.Remove(key);
+        }
+
+        public void Dispose()
+        {
+            if (!ct.IsCancellationRequested) return;
+            foreach (var key in _held)
+            {
+                try
+                {
+                    InputHub.Foreground.Keyboard.KeyUp(key);
+                }
+                catch (Exception ex)
+                {
+                    TaskControl.Logger.LogWarning(ex, "地图追踪取消时释放按键 {Key} 失败", key);
+                }
+            }
+        }
+    }
 
     public int AvatarCount => Avatars.Length;
 

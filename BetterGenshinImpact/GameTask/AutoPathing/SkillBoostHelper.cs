@@ -567,9 +567,7 @@ public partial class PathExecutor
                         if (charges > 0)
                         {
                             _lastVaresaSkillTime = DateTime.UtcNow;
-                            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
-                            await Delay(300, ct);
-                            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                            await SimulateHoldActionAsync(GIActions.ElementalSkill, 300, ct);
                             await Delay(200, ct);
                             avatar.LastSkillTime = DateTime.UtcNow;
                             state.VaresaLastSkillDistance = distance;

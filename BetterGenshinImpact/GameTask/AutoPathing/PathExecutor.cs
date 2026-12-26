@@ -162,6 +162,8 @@ public partial class PathExecutor
         }
 
         _combatScenes!.PathingToken.Value = ct;
+        using var pathingKeys = new CombatScenes.PathingKeys(ct);
+        _combatScenes.HeldPathingKeys.Value = pathingKeys;
         InitializePathing(task);
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
