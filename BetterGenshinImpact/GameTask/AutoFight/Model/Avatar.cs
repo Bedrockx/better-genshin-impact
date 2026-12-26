@@ -89,10 +89,16 @@ public class Avatar
     /// </summary>
     public Rect IndexRect { get; set; }
 
+    private CancellationToken _ct;
+
     /// <summary>
     /// 任务取消令牌
     /// </summary>
-    public CancellationToken Ct { get; set; }
+    public CancellationToken Ct
+    {
+        get => CombatScenes.PathingToken.Value ?? _ct;
+        set => _ct = value;
+    }
 
     /// <summary>
     /// 战斗场景
@@ -408,10 +414,30 @@ public class Avatar
         InputHub.Foreground.SimulateAction(GIActions.Jump);
         Sleep(200, ct);
         InputHub.Foreground.SimulateAction(direction, KeyType.KeyDown);
-        SimulateSwitchAction(Index);
-        Sleep(1000, ct);
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-        InputHub.ReleaseAll();
+        try
+        {
+            SimulateSwitchAction(Index);
+            if (CombatScenes.PathingToken.Value.HasValue)
+            {
+                Wait(1000);
+            }
+            else
+            {
+                Sleep(1000, ct);
+            }
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+        }
+        finally
+        {
+            if (CombatScenes.PathingToken.Value.HasValue)
+            {
+                InputHub.Foreground.SimulateAction(direction, KeyType.KeyUp);
+            }
+            else
+            {
+                InputHub.ReleaseAll();
+            }
+        }
     }
 
     /// <summary>
@@ -885,8 +911,14 @@ public class Avatar
         }
 
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
-        Sleep(ms); // 冲刺不能被cts取消
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        try
+        {
+            Wait(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        }
     }
 
     public void Walk(string key, int ms)
@@ -920,8 +952,14 @@ public class Avatar
         }
 
         InputHub.Foreground.Keyboard.KeyDown(vk);
-        Sleep(ms); // 行走不能被cts取消
-        InputHub.Foreground.Keyboard.KeyUp(vk);
+        try
+        {
+            Wait(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.Keyboard.KeyUp(vk);
+        }
     }
 
     /// <summary>
@@ -940,7 +978,19 @@ public class Avatar
     /// <param name="ms"></param>
     public void Wait(int ms)
     {
-        Sleep(ms); // 由于存在宏操作，等待不应被cts取消
+        if (CombatScenes.PathingToken.Value is not { } ct)
+        {
+            Sleep(ms); // 非路线宏保留原有的完整等待时间
+            return;
+        }
+
+        // Sleep 仅在休眠前后检查令牌，分段等待以便尽快响应路线取消。
+        while (ms > 0)
+        {
+            var interval = Math.Min(ms, 100);
+            Sleep(interval, ct);
+            ms -= interval;
+        }
     }
 
     /// <summary>
@@ -1159,8 +1209,14 @@ public class Avatar
         if (AvatarSpecialAction.ExecuteSpecializedAction(this, "Charge", Name, new ActionArgs(Ms: ms))) return;
 
         InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyDown);
-        Sleep(ms);
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyUp);
+        try
+        {
+            Wait(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyUp);
+        }
     }
 
     public void MouseDown(string key = "left")
@@ -1168,15 +1224,15 @@ public class Avatar
         key = key.ToLower();
         if (key == "left")
         {
-            InputHub.Foreground.Mouse.LeftButtonDown();
+            KeyDown(User32.VK.VK_LBUTTON);
         }
         else if (key == "right")
         {
-            InputHub.Foreground.Mouse.RightButtonDown();
+            KeyDown(User32.VK.VK_RBUTTON);
         }
         else if (key == "middle")
         {
-            InputHub.Foreground.Mouse.MiddleButtonDown();
+            KeyDown(User32.VK.VK_MBUTTON);
         }
     }
 
@@ -1185,15 +1241,15 @@ public class Avatar
         key = key.ToLower();
         if (key == "left")
         {
-            InputHub.Foreground.Mouse.LeftButtonUp();
+            KeyUp(User32.VK.VK_LBUTTON);
         }
         else if (key == "right")
         {
-            InputHub.Foreground.Mouse.RightButtonUp();
+            KeyUp(User32.VK.VK_RBUTTON);
         }
         else if (key == "middle")
         {
-            InputHub.Foreground.Mouse.MiddleButtonUp();
+            KeyUp(User32.VK.VK_MBUTTON);
         }
     }
 
@@ -1230,12 +1286,32 @@ public class Avatar
     // 鼠标键（VK_LBUTTON、VK_RBUTTON、VK_MBUTTON、VK_XBUTTON1、VK_XBUTTON2）由输入通道转成对应的鼠标键
     public void KeyDown(string key)
     {
-        InputHub.Foreground.Keyboard.KeyDown(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+        KeyDown(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+    }
+
+    private void KeyDown(User32.VK key)
+    {
+        if (CombatScenes.HeldPathingKeys.Value is { } held)
+        {
+            held.Down(key);
+            return;
+        }
+        InputHub.Foreground.Keyboard.KeyDown(key);
     }
 
     public void KeyUp(string key)
     {
-        InputHub.Foreground.Keyboard.KeyUp(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+        KeyUp(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+    }
+
+    private void KeyUp(User32.VK key)
+    {
+        if (CombatScenes.HeldPathingKeys.Value is { } held)
+        {
+            held.Up(key);
+            return;
+        }
+        InputHub.Foreground.Keyboard.KeyUp(key);
     }
 
     public void KeyPress(string key)
