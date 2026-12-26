@@ -2338,12 +2338,12 @@ public class TpTask
     /// <param name="finalZoomLevel">到达目标点的最小缩放等级，只在 MapZoomEnabled 为 True 生效</param>
     public async Task MoveMapTo(double x, double y, string mapName, double finalZoomLevel = 2)
     {
-        await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0, false);
+        await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0, targetAtCenter: false);
     }
 
     internal async Task MoveMapToCentered(double x, double y, string mapName, double finalZoomLevel = 2)
     {
-        await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0, true);
+        await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0, targetAtCenter: true);
     }
 
     // 标记导航需要整圈搜索区域安全，拖图后不能按普通传送的可见范围提前结束。
@@ -2393,7 +2393,7 @@ public class TpTask
     {
         try
         {
-            await MoveMapToCore(x, y, mapName, MinTeleportZoomLevel, false, requiredVisibleRadius, false, country);
+            await MoveMapToCore(x, y, mapName, MinTeleportZoomLevel, false, requiredVisibleRadius, targetAtCenter: false, country: country, teleportClickArea: true);
         }
         catch (MapPositionNotRecognizedException e)
         {
@@ -2411,7 +2411,8 @@ public class TpTask
         double requiredVisibleRadius,
         bool targetAtCenter,
         string? country = null,
-        bool marker = false)
+        bool marker = false,
+        bool teleportClickArea = false)
     {
         // 参数初始化
         double minZoomLevel = ClampTeleportZoomLevel(finalZoomLevel);
@@ -2655,8 +2656,7 @@ public class TpTask
                 moveState = GetMoveMapState(predictedPoint, x, y, currentZoomLevel);
             }
 
-            if (!targetAtCenter &&
-                iteration > 0 &&
+            if (CanUseTeleportEarlyStop(teleportClickArea, targetAtCenter, iteration) &&
                 _tpConfig.UseExperimentalTeleport &&
                 IsExperimentalTargetSafelyClickable(
                     x,
@@ -2670,6 +2670,10 @@ public class TpTask
             }
         }
     }
+
+    // 普通拖图有自己的目标范围，不能用传送点的可点击范围提前结束。
+    internal static bool CanUseTeleportEarlyStop(bool teleportClickArea, bool targetAtCenter, int iteration) =>
+        teleportClickArea && !targetAtCenter && iteration > 0;
 
     private bool IsExperimentalTargetSafelyClickable(
         double targetX,
