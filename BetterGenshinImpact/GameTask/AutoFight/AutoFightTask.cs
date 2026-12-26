@@ -551,8 +551,9 @@ public class AutoFightTask : ISoloTask
 
                 if (!shouldPickup)
                 {
-                    // 经验值检测未通过，跳过拾取（但仍执行扫描拾取逻辑）
-                    if (_taskParam is { PickDropsAfterFightEnabled: true })
+                    // 经验值检测未通过，跳过拾取（仅在队伍无万叶/琴或开关关闭时才执行扫描拾取逻辑）
+                    var hasKazuhaOrQin = combatScenes.SelectAvatar("枫原万叶") != null || combatScenes.SelectAvatar("琴") != null;
+                    if (_taskParam is { PickDropsAfterFightEnabled: true } && (!_taskParam.KazuhaPickupEnabled || !hasKazuhaOrQin))
                     {
                         await new ScanPickTask().Start(ct, _taskParam.PickDropsAfterFightSeconds);
                     }
@@ -576,10 +577,14 @@ public class AutoFightTask : ISoloTask
             return;
         }
         
+        // 是否选中了万叶/琴（用于控制光柱扫描：仅当队伍无万叶/琴或开关关闭时才扫描）
+        bool kazuhaOrQinSelected = false;
+        
         if (_taskParam.KazuhaPickupEnabled)
         {
             // 队伍中存在万叶的时候使用一次长E
-            var picker = combatScenes.SelectAvatar("枫原万叶") ?? combatScenes.SelectAvatar("琴");
+            var pickupScenes = combatScenes;
+            var picker = pickupScenes.SelectAvatar("枫原万叶") ?? pickupScenes.SelectAvatar("琴");
             
             string? oldPartyName = null;
             if (RunnerContext.Instance.PartyName is not null)
@@ -679,8 +684,8 @@ public class AutoFightTask : ISoloTask
                         switchPartyFlag = true;
                         RunnerContext.Instance.PartyName = _taskParam.KazuhaPartyName;
                         RunnerContext.Instance.ClearCombatScenes();
-                        var cs = await RunnerContext.Instance.GetCombatScenes(ct);
-                        picker = cs.SelectAvatar("枫原万叶") ?? cs.SelectAvatar("琴");
+                        pickupScenes = await RunnerContext.Instance.GetCombatScenes(ct);
+                        picker = pickupScenes.SelectAvatar("枫原万叶") ?? pickupScenes.SelectAvatar("琴");
                     }
                 }
                 catch (Exception e)
@@ -692,6 +697,7 @@ public class AutoFightTask : ISoloTask
             
             if (picker != null)
             {
+                kazuhaOrQinSelected = true;
                 InputHub.ReleaseAll();
 
                 if (picker.Name == "枫原万叶")
@@ -752,7 +758,7 @@ public class AutoFightTask : ISoloTask
                                 await picker.WaitSkillCd(ct);
                                 foreach (var command in pickUpAction.CombatCommands)
                                 {
-                                    command.Execute(combatScenes);
+                                    command.Execute(pickupScenes);
                                     //异步执行，防止卡顿
                                     Task.Run(() =>
                                     {
@@ -827,7 +833,7 @@ public class AutoFightTask : ISoloTask
             }
         }
 
-        if (_taskParam is { PickDropsAfterFightEnabled: true } )
+        if (_taskParam is { PickDropsAfterFightEnabled: true } && !kazuhaOrQinSelected)
         {
             // 执行扫描掉落物光柱并靠近的功能
             await new ScanPickTask().Start(ct, _taskParam.PickDropsAfterFightSeconds);
