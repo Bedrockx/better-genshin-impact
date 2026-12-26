@@ -771,13 +771,8 @@ public partial class PathExecutor
         ct.ThrowIfCancellationRequested();
         var runtime = TaskContext.Instance().Runtime ?? throw new InvalidOperationException("游戏运行环境未绑定。");
         MapMarkerNavigation.CheckBinding(runtime, ct);
-        // 本分支的 TaskControl.TrySuspend 同步等待全局暂停标志。停止当前任务时解除等待，
-        // 让开图、缩放等已有操作也能退出，不影响随后绑定的新运行环境。
-        using var registration = ct.Register(() =>
-        {
-            if (ReferenceEquals(TaskContext.Instance().Runtime, runtime) && RunnerContext.Instance.IsSuspend)
-                RunnerContext.Instance.IsSuspend = false;
-        });
+        // 只中断本次导航调用链中的暂停等待，不解除全局手动暂停。
+        using var waitScope = new TaskWaitScope(ct);
 
         runtime.Input.ReleaseAll();
         try

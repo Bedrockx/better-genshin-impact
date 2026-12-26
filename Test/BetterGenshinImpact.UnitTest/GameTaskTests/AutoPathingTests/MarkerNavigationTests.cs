@@ -1,6 +1,7 @@
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoPathing.MapMarker;
+using BetterGenshinImpact.GameTask.Common;
 using Vanara.PInvoke;
 using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.AutoPathing.MapMarker.MapTargetDetector;
@@ -1292,6 +1293,29 @@ public class MarkerNavigationTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tap);
         Assert.Equal([User32.VK.VK_I], keyboard.Up);
         Assert.Null(keys.LastTapHeldMs);
+    }
+
+    [Fact]
+    public async Task LocalWaitCancellationReleasesMovementAndRestoresOuterToken()
+    {
+        using var outer = new CancellationTokenSource();
+        using var parent = new TaskWaitScope(outer.Token);
+        using var local = CancellationTokenSource.CreateLinkedTokenSource(outer.Token);
+        var keyboard = new RecordingKeyboard();
+        using var keys = new MarkerWalker.MovementKeys(keyboard, _ => User32.VK.VK_I, () => 0);
+        using (new TaskWaitScope(local.Token))
+        {
+            using var stop = local.Token.Register(keys.Cancel);
+            keys.SetForward(true, limit: new(2500, 2500));
+            await Task.Yield();
+            Assert.Equal(local.Token, TaskWaitScope.CurrentToken);
+            local.Cancel();
+            Assert.Throws<OperationCanceledException>(() => TaskWaitScope.CurrentToken.ThrowIfCancellationRequested());
+            Assert.False(keys.Walking);
+            Assert.Equal([User32.VK.VK_I], keyboard.Up);
+        }
+        Assert.Equal(outer.Token, TaskWaitScope.CurrentToken);
+        Assert.False(outer.IsCancellationRequested);
     }
 
     [Fact]
