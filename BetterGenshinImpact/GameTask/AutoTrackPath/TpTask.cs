@@ -2384,7 +2384,7 @@ public class TpTask
     {
         try
         {
-            await MoveMapToCore(x, y, mapName, MinTeleportZoomLevel, false, requiredVisibleRadius, false, country);
+            await MoveMapToCore(x, y, mapName, MinTeleportZoomLevel, false, requiredVisibleRadius, false, country, teleportClickArea: true);
         }
         catch (MapPositionNotRecognizedException e)
         {
@@ -2401,7 +2401,8 @@ public class TpTask
         bool allowZoom,
         double requiredVisibleRadius,
         bool targetAtCenter,
-        string? country = null)
+        string? country = null,
+        bool teleportClickArea = false)
     {
         // 参数初始化
         double minZoomLevel = ClampTeleportZoomLevel(finalZoomLevel);
@@ -2645,8 +2646,7 @@ public class TpTask
                 moveState = GetMoveMapState(predictedPoint, x, y, currentZoomLevel);
             }
 
-            if (!targetAtCenter &&
-                iteration > 0 &&
+            if (CanUseTeleportEarlyStop(teleportClickArea, targetAtCenter, iteration) &&
                 _tpConfig.UseExperimentalTeleport &&
                 IsExperimentalTargetSafelyClickable(
                     x,
@@ -2660,6 +2660,10 @@ public class TpTask
             }
         }
     }
+
+    // 普通拖图有自己的目标范围，不能用传送点的可点击范围提前结束。
+    internal static bool CanUseTeleportEarlyStop(bool teleportClickArea, bool targetAtCenter, int iteration) =>
+        teleportClickArea && !targetAtCenter && iteration > 0;
 
     private bool IsExperimentalTargetSafelyClickable(
         double targetX,

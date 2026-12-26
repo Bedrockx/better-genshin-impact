@@ -6,6 +6,17 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests;
 
 public class ExperimentalTeleportDragTests
 {
+    [Fact]
+    public void EarlyStop_OnlyAppliesToTeleportClickAreaAfterFirstDrag()
+    {
+        Assert.True(ExperimentalTeleportDrag.IsSafePoint(200, 540, 1920, 1080,
+            ExperimentalTeleportDrag.EarlyStopMargin, null));
+        Assert.False(TpTask.CanUseTeleportEarlyStop(false, false, 1));
+        Assert.False(TpTask.CanUseTeleportEarlyStop(true, true, 1));
+        Assert.False(TpTask.CanUseTeleportEarlyStop(true, false, 0));
+        Assert.True(TpTask.CanUseTeleportEarlyStop(true, false, 1));
+    }
+
     [Theory]
     [InlineData(1920, 1080, 1800)]
     [InlineData(2560, 1080, 2400)]
