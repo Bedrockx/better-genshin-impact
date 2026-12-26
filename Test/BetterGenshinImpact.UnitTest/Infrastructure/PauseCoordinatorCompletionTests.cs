@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoPathing.Suspend;
 using BetterGenshinImpact.Infrastructure.NetworkRecovery;
@@ -62,6 +63,59 @@ public class PauseCoordinatorCompletionTests
 
         Assert.False(coordinator.IsPaused);
         Assert.Equal(0, runner.AutoPickTriggerStopCount);
+    }
+
+    [Fact]
+    public async Task InputPauseFollowsTaskOwnershipWithoutChangingManualPause()
+    {
+        var runner = new RunnerContext();
+        var context = new CancellationContext();
+        var gate = new NetworkPauseGate();
+        var session = new RecoverySession();
+        Assert.False(runner.IsSuspend);
+        runner.IsSuspend = true;
+        Assert.True(runner.IsSuspend);
+        var coordinator = new PauseCoordinator(gate, session, NullLogger<PauseCoordinator>.Instance,
+            runner, () => throw new InvalidOperationException("读取暂停状态不应发出输入"), context);
+        try
+        {
+            Assert.True(coordinator.IsPaused);
+            coordinator.ToggleManualPause();
+            context.BeginTask(default);
+            gate.EnterNetworkPause(default);
+            Assert.True(await Task.Run(() => runner.IsSuspend));
+            Task<bool> outside;
+            using (ExecutionContext.SuppressFlow())
+                outside = Task.Run(() => runner.IsSuspend);
+            Assert.False(await outside);
+            using (session.BeginRecovery())
+            {
+                Assert.True(session.IsCurrentRecoveryExecution);
+                Assert.False(runner.IsSuspend);
+                coordinator.ToggleManualPause();
+                Assert.True(runner.IsSuspend);
+            }
+            gate.ClearNetworkPause();
+            Assert.True(runner.IsSuspend);
+            coordinator.ToggleManualPause();
+            Assert.False(runner.IsSuspend);
+
+            gate.EnterNetworkPause(default);
+            coordinator.ToggleManualPause();
+            gate.ClearNetworkPause();
+            Assert.True(runner.IsSuspend);
+            coordinator.ToggleManualPause();
+            Assert.False(runner.IsSuspend);
+            gate.EnterNetworkPause(default);
+            Assert.True(runner.IsSuspend);
+        }
+        finally
+        {
+            coordinator.Dispose();
+            context.Clear();
+        }
+        Assert.Null(runner.InputPauseCoordinator);
+        Assert.False(runner.IsSuspend);
     }
 
     private sealed class Suspendable : ISuspendable
