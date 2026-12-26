@@ -1,5 +1,7 @@
 using System.Text.Json;
 using BetterGI.Plugin.GeminiTeleport;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
@@ -24,6 +26,160 @@ public class GeminiTeleportTests
         Assert.False(config.UseGeminiTeleport);
         Assert.True(config.MapZoomEnabled);
         Assert.Equal(100, config.TeleportOperationDelayPercentage);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"gemini":null}""")]
+    [InlineData("""{"gemini":{}}""")]
+    [InlineData("""{"maxZoomLevel":3.5,"mapScaleFactor":2.661}""")]
+    public void OlderProfilesKeepGeminiDefaults(string json)
+    {
+        var tp = JsonSerializer.Deserialize<TpConfig>(json, ConfigService.JsonOptions)!;
+        Assert.False(tp.UseGeminiTeleport);
+        AssertGeminiDefaults(new GeminiTeleportSettings(tp));
+    }
+
+    [Fact]
+    public void NestedSettingsPersistAndResetWithoutChangingCommonSettings()
+    {
+        const string json = """
+            {
+              "tpConfig": {
+                "useGeminiTeleport": true, "teleportOperationDelayMilliseconds": 31, "maxZoomLevel": 3.5,
+                "gemini": {
+                  "minZoomLevel": 2.3, "maxZoomLevel": 4.7, "recognitionDelayScale": 1.79,
+                  "enableWheelZoom": false, "wheelZoomMaxDelta": 0.8, "allowDragOutsideWindow": false,
+                  "useFastOpenMap": true, "useLandmarkPositioning": false, "debugProbeMode": false,
+                  "costSwitchAreaMs": 506.1, "costZoomSliderBaseMs": 270.2, "costZoomWheelBaseMs": 90.3,
+                  "costDragFixedMs": 225.4, "costDragMsPer100Px": 15.5, "costLocalLocateMs": 55.6,
+                  "costSecondarySelectMs": 605.7
+                }
+              }
+            }
+            """;
+        var options = ConfigService.JsonOptions;
+        var config = JsonSerializer.Deserialize<AllConfig>(json, options)!;
+        int saves = 0;
+        config.OnAnyChangedAction = () => saves++;
+        config.InitEvent();
+        var tp = config.TpConfig;
+        var gemini = tp.Gemini;
+        var current = new GeminiTeleportSettings(tp);
+
+        gemini.CostSwitchAreaMs = 527.125;
+        gemini.UseLandmarkPositioning = true;
+        Assert.Equal(2, saves);
+        var saved = JsonSerializer.SerializeToElement(config, options);
+        var values = saved.GetProperty("tpConfig").GetProperty("gemini");
+        Assert.False(values.TryGetProperty("resetVersion", out _));
+        Assert.False(values.TryGetProperty("calibrationLock", out _));
+        Assert.False(values.TryGetProperty("operationDelayScale", out _));
+        var next = new GeminiTeleportSettings(saved.Deserialize<AllConfig>(options)!.TpConfig);
+
+        int beforeReset = saves;
+        gemini.Reset();
+        Assert.True(saves > beforeReset);
+        Assert.Same(gemini, tp.Gemini);
+        Assert.True(tp.UseGeminiTeleport);
+        Assert.Equal(31, tp.TeleportOperationDelayMilliseconds);
+        Assert.Equal(3.5, tp.MaxZoomLevel);
+        var afterReset = new GeminiTeleportSettings(tp);
+        AssertGeminiDefaults(afterReset);
+        Assert.NotEqual(current.ResetVersion, afterReset.ResetVersion);
+
+        // 已创建的传送快照不受配置修改及重置影响，下一次传送则读取最新值。
+        Assert.False(current.UseLandmarkPositioning);
+        Assert.Equal(506.1, current.CostSwitchAreaMs);
+        Assert.True(next.UseLandmarkPositioning);
+        Assert.Equal(527.125, next.CostSwitchAreaMs);
+        Assert.Equal(2.3, next.MinZoomLevel);
+        Assert.Equal(4.7, next.MaxZoomLevel);
+        Assert.False(next.EnableWheelZoom);
+        Assert.Equal(0.8, next.WheelZoomMaxDelta);
+        Assert.False(next.AllowDragOutsideWindow);
+        Assert.True(next.UseFastOpenMap);
+        Assert.False(next.DebugProbeMode);
+        Assert.Equal(1.55, next.CreateDelayProfile().OperationDelayScale);
+        Assert.Equal(1.8, next.CreateDelayProfile().RecognitionDelayScale);
+        Assert.Equal(270.2, next.CostZoomSliderBaseMs);
+        Assert.Equal(90.3, next.CostZoomWheelBaseMs);
+        Assert.Equal(225.4, next.CostDragFixedMs);
+        Assert.Equal(15.5, next.CostDragMsPer100Px);
+        Assert.Equal(55.6, next.CostLocalLocateMs);
+        Assert.Equal(605.7, next.CostSecondarySelectMs);
+    }
+
+    [Theory]
+    [InlineData("""{"minZoomLevel":5,"maxZoomLevel":2}""", 5, 5)]
+    [InlineData("""{"maxZoomLevel":2,"minZoomLevel":5}""", 5, 5)]
+    [InlineData("""{"maxZoomLevel":10,"minZoomLevel":-2}""", 1, 6)]
+    [InlineData("""{"minZoomLevel":"NaN","maxZoomLevel":"Infinity"}""", 1, 6)]
+    public void ZoomBoundsAreConsistentInEitherOrder(string json, double min, double max)
+    {
+        var config = JsonSerializer.Deserialize<GeminiTeleportConfig>(json, ConfigService.JsonOptions)!;
+        Assert.Equal(min, config.MinZoomLevel);
+        Assert.Equal(max, config.MaxZoomLevel);
+        config.MinZoomLevel = 6;
+        config.MaxZoomLevel = 1;
+        Assert.Equal(6, config.MaxZoomLevel);
+        config.Reset();
+        Assert.Equal(1, config.MinZoomLevel);
+        Assert.Equal(6, config.MaxZoomLevel);
+    }
+
+    [Fact]
+    public void InvalidInputsAreNormalizedBeforeSaving()
+    {
+        var config = new GeminiTeleportConfig
+        {
+            RecognitionDelayScale = 0.1,
+            WheelZoomMaxDelta = double.NaN,
+            CostSwitchAreaMs = 1,
+            CostZoomSliderBaseMs = 10000,
+            CostZoomWheelBaseMs = double.NegativeInfinity,
+            CostDragFixedMs = double.PositiveInfinity,
+            CostDragMsPer100Px = 0,
+            CostLocalLocateMs = double.NaN,
+            CostSecondarySelectMs = -1
+        };
+        Assert.Equal(0.2, config.RecognitionDelayScale);
+        Assert.Equal(1.1, config.WheelZoomMaxDelta);
+        Assert.Equal(50, config.CostSwitchAreaMs);
+        Assert.Equal(3000, config.CostZoomSliderBaseMs);
+        Assert.Equal(80, config.CostZoomWheelBaseMs);
+        Assert.Equal(215, config.CostDragFixedMs);
+        Assert.Equal(1, config.CostDragMsPer100Px);
+        Assert.Equal(55, config.CostLocalLocateMs);
+        Assert.Equal(595, config.CostSecondarySelectMs);
+        config.RecognitionDelayScale = 5;
+        config.WheelZoomMaxDelta = -1;
+        Assert.Equal(3, config.RecognitionDelayScale);
+        Assert.Equal(0.1, config.WheelZoomMaxDelta);
+        config.RecognitionDelayScale = double.NaN;
+        config.WheelZoomMaxDelta = 5;
+        Assert.Equal(1, config.RecognitionDelayScale);
+        Assert.Equal(2.5, config.WheelZoomMaxDelta);
+    }
+
+    private static void AssertGeminiDefaults(GeminiTeleportSettings settings)
+    {
+        Assert.Equal(1, settings.MinZoomLevel);
+        Assert.Equal(6, settings.MaxZoomLevel);
+        Assert.Equal(1, settings.RecognitionDelayScale);
+        Assert.True(settings.EnableWheelZoom);
+        Assert.Equal(1.1, settings.WheelZoomMaxDelta);
+        Assert.True(settings.AllowDragOutsideWindow);
+        Assert.False(settings.UseFastOpenMap);
+        Assert.True(settings.UseLandmarkPositioning);
+        Assert.True(settings.DebugProbeMode);
+        Assert.Equal(595, settings.CostSwitchAreaMs);
+        Assert.Equal(280, settings.CostZoomSliderBaseMs);
+        Assert.Equal(80, settings.CostZoomWheelBaseMs);
+        Assert.Equal(215, settings.CostDragFixedMs);
+        Assert.Equal(10, settings.CostDragMsPer100Px);
+        Assert.Equal(55, settings.CostLocalLocateMs);
+        Assert.Equal(595, settings.CostSecondarySelectMs);
     }
 
     [Theory]

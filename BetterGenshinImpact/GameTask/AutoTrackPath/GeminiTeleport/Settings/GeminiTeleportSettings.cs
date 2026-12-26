@@ -9,23 +9,29 @@ internal sealed class GeminiTeleportSettings
     {
         var gemini = config.Gemini;
         OperationDelayScale = config.TeleportOperationDelayPercentage / 100d;
-        MinZoomLevel = gemini.MinZoomLevel;
-        MaxZoomLevel = gemini.MaxZoomLevel;
-        RecognitionDelayScale = gemini.RecognitionDelayScale;
-        EnableWheelZoom = gemini.EnableWheelZoom;
-        WheelZoomMaxDelta = gemini.WheelZoomMaxDelta;
-        AllowDragOutsideWindow = gemini.AllowDragOutsideWindow;
-        UseFastOpenMap = gemini.UseFastOpenMap;
-        UseLandmarkPositioning = gemini.UseLandmarkPositioning;
-        DebugProbeMode = gemini.DebugProbeMode;
-        CostSwitchAreaMs = gemini.CostSwitchAreaMs;
-        CostZoomSliderBaseMs = gemini.CostZoomSliderBaseMs;
-        CostZoomWheelBaseMs = gemini.CostZoomWheelBaseMs;
-        CostDragFixedMs = gemini.CostDragFixedMs;
-        CostDragMsPer100Px = gemini.CostDragMsPer100Px;
-        CostLocalLocateMs = gemini.CostLocalLocateMs;
-        CostSecondarySelectMs = gemini.CostSecondarySelectMs;
+        lock (gemini.CalibrationLock)
+        {
+            ResetVersion = gemini.ResetVersion;
+            MinZoomLevel = gemini.MinZoomLevel;
+            MaxZoomLevel = gemini.MaxZoomLevel;
+            RecognitionDelayScale = gemini.RecognitionDelayScale;
+            EnableWheelZoom = gemini.EnableWheelZoom;
+            WheelZoomMaxDelta = gemini.WheelZoomMaxDelta;
+            AllowDragOutsideWindow = gemini.AllowDragOutsideWindow;
+            UseFastOpenMap = gemini.UseFastOpenMap;
+            UseLandmarkPositioning = gemini.UseLandmarkPositioning;
+            DebugProbeMode = gemini.DebugProbeMode;
+            CostSwitchAreaMs = gemini.CostSwitchAreaMs;
+            CostZoomSliderBaseMs = gemini.CostZoomSliderBaseMs;
+            CostZoomWheelBaseMs = gemini.CostZoomWheelBaseMs;
+            CostDragFixedMs = gemini.CostDragFixedMs;
+            CostDragMsPer100Px = gemini.CostDragMsPer100Px;
+            CostLocalLocateMs = gemini.CostLocalLocateMs;
+            CostSecondarySelectMs = gemini.CostSecondarySelectMs;
+        }
     }
+
+    internal int ResetVersion { get; }
 
     // 旧版拖图参数可能为 2.66 或 2.661。基米的几何直点、规划和拖图统一使用实测比例，
     // 地标定位则直接使用本帧拟合的世界视口。两者都不回写原传送设置。

@@ -128,25 +128,33 @@ public sealed partial class GeminiTeleportConfig : ObservableObject
             : ClampFinite(value, 50, 3000, DefaultCostSecondarySelectMs));
     }
 
+    // 旧传送尚未结束时也可重置。发布耗时样本前须在同一锁下核对快照版本。
+    internal object CalibrationLock { get; } = new();
+    internal int ResetVersion { get; private set; }
+
     public void Reset()
     {
-        var defaults = new GeminiTeleportConfig();
-        MinZoomLevel = defaults.MinZoomLevel;
-        MaxZoomLevel = defaults.MaxZoomLevel;
-        RecognitionDelayScale = defaults.RecognitionDelayScale;
-        EnableWheelZoom = defaults.EnableWheelZoom;
-        WheelZoomMaxDelta = defaults.WheelZoomMaxDelta;
-        AllowDragOutsideWindow = defaults.AllowDragOutsideWindow;
-        UseFastOpenMap = defaults.UseFastOpenMap;
-        UseLandmarkPositioning = defaults.UseLandmarkPositioning;
-        DebugProbeMode = defaults.DebugProbeMode;
-        CostSwitchAreaMs = defaults.CostSwitchAreaMs;
-        CostZoomSliderBaseMs = defaults.CostZoomSliderBaseMs;
-        CostZoomWheelBaseMs = defaults.CostZoomWheelBaseMs;
-        CostDragFixedMs = defaults.CostDragFixedMs;
-        CostDragMsPer100Px = defaults.CostDragMsPer100Px;
-        CostLocalLocateMs = defaults.CostLocalLocateMs;
-        CostSecondarySelectMs = defaults.CostSecondarySelectMs;
+        lock (CalibrationLock)
+        {
+            ResetVersion++;
+            var defaults = new GeminiTeleportConfig();
+            MinZoomLevel = defaults.MinZoomLevel;
+            MaxZoomLevel = defaults.MaxZoomLevel;
+            RecognitionDelayScale = defaults.RecognitionDelayScale;
+            EnableWheelZoom = defaults.EnableWheelZoom;
+            WheelZoomMaxDelta = defaults.WheelZoomMaxDelta;
+            AllowDragOutsideWindow = defaults.AllowDragOutsideWindow;
+            UseFastOpenMap = defaults.UseFastOpenMap;
+            UseLandmarkPositioning = defaults.UseLandmarkPositioning;
+            DebugProbeMode = defaults.DebugProbeMode;
+            CostSwitchAreaMs = defaults.CostSwitchAreaMs;
+            CostZoomSliderBaseMs = defaults.CostZoomSliderBaseMs;
+            CostZoomWheelBaseMs = defaults.CostZoomWheelBaseMs;
+            CostDragFixedMs = defaults.CostDragFixedMs;
+            CostDragMsPer100Px = defaults.CostDragMsPer100Px;
+            CostLocalLocateMs = defaults.CostLocalLocateMs;
+            CostSecondarySelectMs = defaults.CostSecondarySelectMs;
+        }
     }
 
     private static double ClampFinite(double value, double min, double max, double fallback)
