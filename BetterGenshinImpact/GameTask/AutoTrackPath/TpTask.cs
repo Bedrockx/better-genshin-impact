@@ -282,12 +282,19 @@ public class TpTask
         return RecognitionAssets.Get("QuickTeleport", objectName, region);
     }
 
+    // 基米固定神像由 Tp 自行开图，避免两套地图就绪判定在动画中重复按 M。就近选择仍需先读地图中心。
+    internal static bool ShouldPreOpenMapForStatue(bool useGeminiTeleport, bool useNearestStatue)
+        => !useGeminiTeleport || useNearestStatue;
+
     /// <summary>
     /// 传送到七天神像
     /// </summary>
     public async Task TpToStatueOfTheSeven()
     {
-        await CheckInBigMapUi();
+        if (ShouldPreOpenMapForStatue(_tpConfig.UseGeminiTeleport, _tpConfig.IsReviveInNearestStatueOfTheSeven))
+        {
+            await CheckInBigMapUi();
+        }
 
         string? country = _tpConfig.ReviveStatueOfTheSevenCountry;
         string? area = _tpConfig.ReviveStatueOfTheSevenArea;
