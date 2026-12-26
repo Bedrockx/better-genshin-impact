@@ -583,7 +583,8 @@ public class AutoFightTask : ISoloTask
         if (_taskParam.KazuhaPickupEnabled)
         {
             // 队伍中存在万叶的时候使用一次长E
-            var picker = combatScenes.SelectAvatar("枫原万叶") ?? combatScenes.SelectAvatar("琴");
+            var pickupScenes = combatScenes;
+            var picker = pickupScenes.SelectAvatar("枫原万叶") ?? pickupScenes.SelectAvatar("琴");
             
             string? oldPartyName = null;
             if (RunnerContext.Instance.PartyName is not null)
@@ -683,8 +684,8 @@ public class AutoFightTask : ISoloTask
                         switchPartyFlag = true;
                         RunnerContext.Instance.PartyName = _taskParam.KazuhaPartyName;
                         RunnerContext.Instance.ClearCombatScenes();
-                        var cs = await RunnerContext.Instance.GetCombatScenes(ct);
-                        picker = cs.SelectAvatar("枫原万叶") ?? cs.SelectAvatar("琴");
+                        pickupScenes = await RunnerContext.Instance.GetCombatScenes(ct);
+                        picker = pickupScenes.SelectAvatar("枫原万叶") ?? pickupScenes.SelectAvatar("琴");
                     }
                 }
                 catch (Exception e)
@@ -757,7 +758,7 @@ public class AutoFightTask : ISoloTask
                                 await picker.WaitSkillCd(ct);
                                 foreach (var command in pickUpAction.CombatCommands)
                                 {
-                                    command.Execute(combatScenes);
+                                    command.Execute(pickupScenes);
                                     //异步执行，防止卡顿
                                     Task.Run(() =>
                                     {

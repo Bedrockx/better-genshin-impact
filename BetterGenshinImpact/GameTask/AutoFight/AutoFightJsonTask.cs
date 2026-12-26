@@ -616,7 +616,8 @@ public class AutoFightJsonTask : ISoloTask
 
         if (_taskParam.KazuhaPickupEnabled)
         {
-            var picker = combatScenes.SelectAvatar("枫原万叶") ?? combatScenes.SelectAvatar("琴");
+            var pickupScenes = combatScenes;
+            var picker = pickupScenes.SelectAvatar("枫原万叶") ?? pickupScenes.SelectAvatar("琴");
 
             string? oldPartyName = null;
             if (RunnerContext.Instance.PartyName is not null)
@@ -708,8 +709,8 @@ public class AutoFightJsonTask : ISoloTask
                         switchPartyFlag = true;
                         RunnerContext.Instance.PartyName = _taskParam.KazuhaPartyName;
                         RunnerContext.Instance.ClearCombatScenes();
-                        var cs = await RunnerContext.Instance.GetCombatScenes(_ct);
-                        picker = cs.SelectAvatar("枫原万叶") ?? cs.SelectAvatar("琴");
+                        pickupScenes = await RunnerContext.Instance.GetCombatScenes(_ct);
+                        picker = pickupScenes.SelectAvatar("枫原万叶") ?? pickupScenes.SelectAvatar("琴");
                     }
                 }
                 catch (Exception e)
@@ -770,7 +771,7 @@ public class AutoFightJsonTask : ISoloTask
                                 await picker.WaitSkillCd(_ct);
                                 foreach (var command in pickUpAction.CombatCommands)
                                 {
-                                    command.Execute(combatScenes);
+                                    command.Execute(pickupScenes);
                                     Task.Run(() =>
                                     {
                                         if (Monitor.TryEnter(PickLock))
