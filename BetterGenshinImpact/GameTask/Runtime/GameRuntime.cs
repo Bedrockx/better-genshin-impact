@@ -28,6 +28,9 @@ public sealed class GameRuntime : IDisposable
 
     public GameRuntimeKind Kind { get; }
 
+    // 仅本次绑定由联动启动创建时跳过手动启动的回主界面步骤。
+    internal bool IsLinkedStart { get; set; }
+
     public IGameWindow Window { get; }
 
     // 触发器持有本次截图会话的令牌，解绑后仍能安全读取取消状态。

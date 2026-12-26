@@ -31,6 +31,7 @@ public sealed class Win32RuntimeProvider(
         var config = configService.Get();
         DisableGenshinHdrIfNeeded(config);
 
+        var linkedStart = false;
         var hWnd = SystemControl.FindGenshinImpactHandle();
         if (hWnd == IntPtr.Zero)
         {
@@ -50,9 +51,7 @@ public sealed class Win32RuntimeProvider(
                     return null;
                 }
 
-                // 记录关联启动时间：GameLoading 用它区分「联动启动」与「手动启动」，
-                // 手动启动时跳过自动进入游戏流程
-                TaskContext.Instance().LinkedStartGenshinTime = DateTime.Now;
+                linkedStart = true;
             }
 
             if (hWnd == IntPtr.Zero)
@@ -63,7 +62,9 @@ public sealed class Win32RuntimeProvider(
         }
 
         ct.ThrowIfCancellationRequested();
-        return AttachTo(hWnd);
+        var runtime = AttachTo(hWnd);
+        runtime.IsLinkedStart = linkedStart;
+        return runtime;
     }
 
     /// <summary>

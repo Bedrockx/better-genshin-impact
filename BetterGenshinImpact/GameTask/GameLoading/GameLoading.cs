@@ -70,6 +70,7 @@ public class GameLoadingTrigger : ITaskTrigger
     /// 和触发器实例一样按截图会话记录。
     /// </summary>
     private bool _linkedStartReturnMainUiTried;
+    private readonly bool _isLinkedStart = TaskContext.Instance().Runtime?.IsLinkedStart == true;
 
     public GameLoadingTrigger()
     {
@@ -91,12 +92,7 @@ public class GameLoadingTrigger : ITaskTrigger
             return;
         }
         
-        // 联动启动时重置"非联动已尝试返回主界面"标志，避免下次非联动启动时残留
-        if ((DateTime.Now - TaskContext.Instance().LinkedStartGenshinTime).TotalMinutes < 5)
-        {
-            _linkedStartReturnMainUiTried = false;
-        }
-        else if (!_linkedStartReturnMainUiTried)
+        if (!_isLinkedStart && !_linkedStartReturnMainUiTried)
         {
             // 非联动启动原神：第一次循环尝试返回主界面（跳过自动进入游戏过程：自动开门、点击进入游戏、领月卡等）
             using var linked = CancellationContext.Instance.TryGetToken(out var taskToken)
