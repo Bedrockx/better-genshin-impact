@@ -57,6 +57,7 @@ public partial class PathExecutor
     // JS 需要区分到达末段和全部分段正常完成，配置组仍沿用 SuccessEnd。
     internal bool AllSegmentsCompleted { get; private set; }
     private PathingPartyConfig? _partyConfig;
+    private PathingPartyConfig? _conditionPartyConfig;
     private CancellationToken ct;
     private PathExecutorSuspend pathExecutorSuspend;
 
@@ -499,7 +500,7 @@ public partial class PathExecutor
         var skipPartySwitch = PartyConfig.SkipPartySwitch;
         if (PartyConfig is { Enabled: false })
         {
-            PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            _conditionPartyConfig = PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
             PartyConfig.SkipPartySwitch = skipPartySwitch;
         }
 
@@ -1179,11 +1180,15 @@ public partial class PathExecutor
             || waypoint.Action == ActionEnum.EnterAndExitWonderland.Code
             || waypoint.Action == ActionEnum.SetTime.Code
             || waypoint.Action == ActionEnum.UseGadget.Code
-            || waypoint.Action == ActionEnum.PickUpCollect.Code)
+            || waypoint.Action == ActionEnum.PickUpCollect.Code
+            || waypoint.Action == ActionEnum.ScanPick.Code)
         {
             var handler = ActionFactory.GetAfterHandler(waypoint.Action);
             //,PartyConfig
-            await handler.RunAsync(ct, waypoint, PartyConfig);
+            var config = waypoint.Action == ActionEnum.ScanPick.Code
+                ? (_partyConfig == _conditionPartyConfig ? null : _partyConfig)
+                : PartyConfig;
+            await handler.RunAsync(ct, waypoint, config);
             //统计结束战斗的次数
             if (waypoint.Action == ActionEnum.Fight.Code)
             {
