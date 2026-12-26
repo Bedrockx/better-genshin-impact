@@ -51,6 +51,7 @@ public partial class PathExecutor
     //路径追踪完全走完所有路径结束的标识
     public bool SuccessEnd = false;
     private PathingPartyConfig? _partyConfig;
+    private PathingPartyConfig? _conditionPartyConfig;
     private CancellationToken ct;
     private PathExecutorSuspend pathExecutorSuspend;
 
@@ -478,7 +479,7 @@ public partial class PathExecutor
         var skipPartySwitch = PartyConfig.SkipPartySwitch;
         if (PartyConfig is { Enabled: false })
         {
-            PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            _conditionPartyConfig = PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
             PartyConfig.SkipPartySwitch = skipPartySwitch;
         }
 
@@ -1167,11 +1168,15 @@ public partial class PathExecutor
             || waypoint.Action == ActionEnum.EnterAndExitWonderland.Code
             || waypoint.Action == ActionEnum.SetTime.Code
             || waypoint.Action == ActionEnum.UseGadget.Code
-            || waypoint.Action == ActionEnum.PickUpCollect.Code)
+            || waypoint.Action == ActionEnum.PickUpCollect.Code
+            || waypoint.Action == ActionEnum.ScanPick.Code)
         {
             var handler = ActionFactory.GetAfterHandler(waypoint.Action);
             //,PartyConfig
-            await handler.RunAsync(ct, waypoint, PartyConfig);
+            var config = waypoint.Action == ActionEnum.ScanPick.Code
+                ? (_partyConfig == _conditionPartyConfig ? null : _partyConfig)
+                : PartyConfig;
+            await handler.RunAsync(ct, waypoint, config);
             //统计结束战斗的次数
             if (waypoint.Action == ActionEnum.Fight.Code)
             {
