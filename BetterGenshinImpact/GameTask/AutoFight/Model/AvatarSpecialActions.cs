@@ -971,6 +971,12 @@ public static class AvatarSpecialAction
         }
     }
 
+    private static void WaitForMizukiInput(CancellationToken ct)
+    {
+        TrySuspend(ct);
+        ct.ThrowIfCancellationRequested();
+    }
+
     internal static bool CanSendMizukiInput(RunnerContext runner, CancellationToken ct)
         => !runner.IsSuspend && !ct.IsCancellationRequested;
 
@@ -998,23 +1004,19 @@ public static class AvatarSpecialAction
             try
             {
                 // 启动前先执行一次 OCR，并将本次特化的 E CD 按固定 15 秒登记。
-                TrySuspend(avatar.Ct);
-                avatar.Ct.ThrowIfCancellationRequested();
+                WaitForMizukiInput(avatar.Ct);
                 InitializeMizukiESkillCd(avatar);
-                TrySuspend(avatar.Ct);
-                avatar.Ct.ThrowIfCancellationRequested();
+                WaitForMizukiInput(avatar.Ct);
 
                 // 梦见月特化启动：先大幅低头，再无条件点按一次 E，避免 E 的启动动画吞掉低头输入。
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
                 Logger.LogInformation("梦见月瑞希特化：已发送初始低头输入，幅度 {Pixels}",
                     (int)(MizukiLookDownPixels * dpi));
                 Sleep(50, avatar.Ct);
-                TrySuspend(avatar.Ct);
-                avatar.Ct.ThrowIfCancellationRequested();
+                WaitForMizukiInput(avatar.Ct);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                 Sleep(50, avatar.Ct);
-                TrySuspend(avatar.Ct);
-                avatar.Ct.ThrowIfCancellationRequested();
+                WaitForMizukiInput(avatar.Ct);
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 wDown = true;
 
@@ -1180,11 +1182,9 @@ public static class AvatarSpecialAction
                                     break;
                                 }
 
-                                if (CanSendMizukiInput(RunnerContext.Instance, avatar.Ct))
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                    wDown = true;
-                                }
+                                WaitForMizukiInput(avatar.Ct);
+                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                                wDown = true;
                             }
                         }
                     }
@@ -1388,6 +1388,7 @@ public static class AvatarSpecialAction
         try
         {
             // 不等待按 L 前的前置延时，直接打开编队界面。
+            WaitForMizukiInput(ct);
             InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
 
             if (config.PaimonEndCheckEnabled)
@@ -1397,12 +1398,14 @@ public static class AvatarSpecialAction
                 if (Bv.IsInMainUi(paimonCapture))
                 {
                     // L 未打开编队界面，按 X 取消本次检查。
+                    WaitForMizukiInput(ct);
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
                     return false;
                 }
 
                 // 派蒙头像消失即表示编队界面已成功打开；按要求不再等待后续黄条检测，
                 // 直接结束梦见月当前特化动作。先关闭编队界面，避免 finally 中按 E 时仍停留在菜单内。
+                WaitForMizukiInput(ct);
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 Logger.LogInformation("梦见月瑞希特化：派蒙头像消失，直接退出当前特化");
                 return true;
@@ -1413,6 +1416,7 @@ public static class AvatarSpecialAction
             using var finishCapture = CaptureToRectArea();
             var progressColor = finishCapture.SrcMat.At<Vec3b>(50, 790);
             var whiteTile = finishCapture.SrcMat.At<Vec3b>(50, 768);
+            WaitForMizukiInput(ct);
             InputHub.Foreground.SimulateAction(GIActions.Drop);
 
             var fightFinished = IsMizukiWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
@@ -1420,6 +1424,7 @@ public static class AvatarSpecialAction
             if (fightFinished)
             {
                 // 关闭编队界面，但只通知当前特化退出，不结束整个战斗任务。
+                WaitForMizukiInput(ct);
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 Logger.LogInformation("梦见月瑞希特化：本地检测到战斗结束，退出当前特化");
             }
