@@ -5,24 +5,6 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoFightTests;
 
 public class MizukiPauseTests
 {
-    [Fact]
-    public async Task PausedStartupCanCancelWithoutResuming()
-    {
-        var runner = new RunnerContext { IsSuspend = true };
-        using var local = new CancellationTokenSource();
-        var wait = Task.Run(() => AvatarSpecialAction.WaitForMizukiInput(runner, local.Token));
-        try
-        {
-            local.CancelAfter(50);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromSeconds(2)));
-            Assert.True(runner.IsSuspend);
-        }
-        finally
-        {
-            runner.IsSuspend = false;
-        }
-    }
-
     [Theory]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]

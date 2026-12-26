@@ -8,6 +8,7 @@ using BetterGenshinImpact.GameTask.AutoFight.Assets;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoFight.Config;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -970,13 +971,6 @@ public static class AvatarSpecialAction
         }
     }
 
-    internal static void WaitForMizukiInput(RunnerContext runner, CancellationToken ct)
-    {
-        while (runner.IsSuspend)
-            Task.Delay(MizukiFrameIntervalMs, ct).GetAwaiter().GetResult();
-        ct.ThrowIfCancellationRequested();
-    }
-
     internal static bool CanSendMizukiInput(RunnerContext runner, CancellationToken ct)
         => !runner.IsSuspend && !ct.IsCancellationRequested;
 
@@ -985,6 +979,7 @@ public static class AvatarSpecialAction
     /// </summary>
     private static bool ExecuteMizukiUseSkillSpecialized(Avatar avatar)
     {
+        using var waitScope = new TaskWaitScope(avatar.Ct);
         const int maxDurationMs = 10_000;
         // 梦见月特化每帧修正当前角度差的 50%。
         const double initialStepX = 30;
@@ -1003,19 +998,23 @@ public static class AvatarSpecialAction
             try
             {
                 // 启动前先执行一次 OCR，并将本次特化的 E CD 按固定 15 秒登记。
-                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
+                TrySuspend(avatar.Ct);
+                avatar.Ct.ThrowIfCancellationRequested();
                 InitializeMizukiESkillCd(avatar);
-                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
+                TrySuspend(avatar.Ct);
+                avatar.Ct.ThrowIfCancellationRequested();
 
                 // 梦见月特化启动：先大幅低头，再无条件点按一次 E，避免 E 的启动动画吞掉低头输入。
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
                 Logger.LogInformation("梦见月瑞希特化：已发送初始低头输入，幅度 {Pixels}",
                     (int)(MizukiLookDownPixels * dpi));
                 Sleep(50, avatar.Ct);
-                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
+                TrySuspend(avatar.Ct);
+                avatar.Ct.ThrowIfCancellationRequested();
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                 Sleep(50, avatar.Ct);
-                WaitForMizukiInput(RunnerContext.Instance, avatar.Ct);
+                TrySuspend(avatar.Ct);
+                avatar.Ct.ThrowIfCancellationRequested();
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 wDown = true;
 
