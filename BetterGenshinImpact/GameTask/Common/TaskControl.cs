@@ -47,9 +47,12 @@ public class TaskControl
         return (state & 0x8000) != 0;
     }
 
-    public static void TrySuspend()
+    public static void TrySuspend() => TrySuspend(CancellationToken.None);
+
+    // 只在调用方显式传入令牌时中断本次等待，不修改全局手动暂停状态。
+    internal static void TrySuspend(CancellationToken ct)
     {
-        
+        ct.ThrowIfCancellationRequested();
         var first = true;
         //此处为了记录最开始的暂停状态
         var isSuspend = RunnerContext.Instance.IsSuspend;
@@ -59,7 +62,11 @@ public class TaskControl
             {
                 RunnerContext.Instance.StopAutoPick();
                 //使快捷键本身释放
-                Thread.Sleep(300);
+                if (PauseWaitCanceled(300, ct))
+                {
+                    RunnerContext.Instance.ResumeAutoPick();
+                    ct.ThrowIfCancellationRequested();
+                }
                 foreach (User32.VK key in Enum.GetValues(typeof(User32.VK)))
                 {
                     // 检查键是否被按下
@@ -79,19 +86,38 @@ public class TaskControl
                 first = false;
             }
 
-            Thread.Sleep(1000);
+            if (PauseWaitCanceled(1000, ct))
+            {
+                break;
+            }
         }
 
         //从暂停中解除
         if (isSuspend)
         {
-            Logger.LogWarning("暂停已经解除");
+            if (!ct.IsCancellationRequested)
+            {
+                Logger.LogWarning("暂停已经解除");
+            }
             RunnerContext.Instance.ResumeAutoPick();
             foreach (var item in RunnerContext.Instance.SuspendableDictionary)
             {
                 item.Value.Resume();
             }
         }
+
+        ct.ThrowIfCancellationRequested();
+    }
+
+    internal static bool PauseWaitCanceled(int milliseconds, CancellationToken ct)
+    {
+        if (ct.CanBeCanceled)
+        {
+            return ct.WaitHandle.WaitOne(milliseconds);
+        }
+
+        Thread.Sleep(milliseconds);
+        return false;
     }
 
     private static void CheckAndActivateGameWindow()

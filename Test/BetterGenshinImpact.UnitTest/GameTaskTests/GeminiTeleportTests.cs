@@ -1,5 +1,7 @@
 using System.Text.Json;
 using BetterGI.Plugin.GeminiTeleport;
+using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using CommunityToolkit.Mvvm.Messaging;
@@ -232,6 +234,28 @@ public class GeminiTeleportTests
         {
             NavigationPositionCache.Invalidate();
             WeakReferenceMessenger.Default.UnregisterAll(recipient);
+        }
+    }
+
+    [Fact]
+    public void CancelingLocalWaitPreservesManualSuspension()
+    {
+        var context = RunnerContext.Instance;
+        bool original = context.IsSuspend;
+        int originalStopCount = context.AutoPickTriggerStopCount;
+        try
+        {
+            context.IsSuspend = true;
+            using var cts = new CancellationTokenSource();
+            cts.CancelAfter(20);
+            Assert.True(TaskControl.PauseWaitCanceled(1000, cts.Token));
+            Assert.Throws<OperationCanceledException>(() => TaskControl.TrySuspend(cts.Token));
+            Assert.True(context.IsSuspend);
+            Assert.Equal(originalStopCount, context.AutoPickTriggerStopCount);
+        }
+        finally
+        {
+            context.IsSuspend = original;
         }
     }
 
