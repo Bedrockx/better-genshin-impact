@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Script.Dependence;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.MapMarker;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
@@ -1125,7 +1126,8 @@ public class TpTask
         double requiredVisibleRadius,
         out Rect bigMapInAllMapRect,
         out double clickX,
-        out double clickY)
+        out double clickY,
+        bool marker = false)
     {
         bigMapInAllMapRect = default;
         clickX = 0;
@@ -1140,6 +1142,9 @@ public class TpTask
             }
 
             (clickX, clickY) = ConvertToGameRegionPosition(mapName, bigMapInAllMapRect, x, y);
+            if (marker)
+                return MarkerPlacement.CanSearch(new Point((int)Math.Round(clickX), (int)Math.Round(clickY)),
+                    _captureRect.Width, _captureRect.Height);
             if (!IsGameRegionPointInClickableArea(clickX, clickY, requiredVisibleRadius))
             {
                 return false;
@@ -1296,11 +1301,9 @@ public class TpTask
         await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0);
     }
 
-    // 标记导航最宽的禁点边距为底部 140 px，另留 10 px 给投影取整和图标偏移。
-    // 可见半径叠加在通用边距上，同时扩大左上角禁区，仅用于选星和停止追踪时的拖图。
+    // 标记导航需要整圈搜索区域安全，拖图后不能按普通传送的可见范围提前结束。
     internal Task MoveMapToMarker(double x, double y, string mapName, double finalZoomLevel) =>
-        MoveMapToCore(x, y, mapName, finalZoomLevel, true,
-            150 * Math.Min(_captureRect.Width / 1920d, 1) - MapClickSafeMargin * _zoomOutMax1080PRatio);
+        MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0, marker: true);
 
     /// <summary>
     /// 点击大地图上的指定坐标。
@@ -1335,7 +1338,8 @@ public class TpTask
         string mapName,
         double finalZoomLevel,
         bool allowZoom,
-        double requiredVisibleRadius)
+        double requiredVisibleRadius,
+        bool marker = false)
     {
         // 参数初始化
         double minZoomLevel = ClampTeleportZoomLevel(finalZoomLevel);
@@ -1362,7 +1366,7 @@ public class TpTask
         // 开始移动并放大地图
         for (var iteration = 0; iteration < _tpConfig.MaxIterations; iteration++)
         {
-            var targetClickable = TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out var targetBigMapRect, out _, out _);
+            var targetClickable = TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out var targetBigMapRect, out _, out _, marker);
             if (targetClickable)
             {
                 if (allowZoom && _tpConfig.MapZoomEnabled && currentZoomLevel > minZoomLevel + _tpConfig.PrecisionThreshold)
@@ -1375,7 +1379,7 @@ public class TpTask
                         exceptionTimes = 0;
                     }
 
-                    if (!TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out _, out _, out _))
+                    if (!TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out _, out _, out _, marker))
                     {
                         continue;
                     }
@@ -1403,7 +1407,7 @@ public class TpTask
             // 非常接近目标点，不再进一步调整
             if (moveState.MouseDistance < _tpConfig.Tolerance)
             {
-                if (requiredVisibleRadius <= 0 ||
+                if (!marker && requiredVisibleRadius <= 0 ||
                     !TryGetMoveStateForTargetScreenPosition(
                         mapName,
                         targetBigMapRect,
@@ -2275,7 +2279,7 @@ public class TpTask
         if (!IsMarkerLocationVerified(alignment.Pairs.Count, alignment.MeanError,
                 GetDistance(x, y, target.X, target.Y), _zoomOutMax1080PRatio)) return null;
 
-        // 保留完整变换，最差配对残差用于判定旧星是否可能仍在复用范围内。
+        // 保留完整变换，最差配对残差用于判定牛头点击是否仍满足角色净距。
         return (alignment.Transform, alignment.Pairs.Max(pair => pair.Error));
     }
 
