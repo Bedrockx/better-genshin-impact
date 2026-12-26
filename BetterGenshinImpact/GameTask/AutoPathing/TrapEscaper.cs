@@ -16,7 +16,7 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 /// 卡死脱困（分轮）：
 /// 卡死检测 + 第一套动作轻量试探（X下落+空格跳跃+普攻，斜右上走300ms），
 /// 无效则主循环以1.5秒窗口再次判定；仍卡死则第二套动作（斜左上走300ms）并回头朝上一个点跑，
-/// 跑出卡死点10m或回到上一个点即成功，3秒超时则放弃重试路线；
+/// 距卡死点的地图图像曼哈顿距离超过10像素或回到上一个点即成功，3秒超时则放弃重试路线；
 /// 回头走成功后同一点再次卡死（4秒窗口）则直接重试路线
 /// </summary>
 public class TrapEscaper(CancellationToken ct)
@@ -38,17 +38,25 @@ public class TrapEscaper(CancellationToken ct)
     /// <returns>true=本帧触发了脱困动作（主循环应 continue）；false=未判定卡死</returns>
     public async Task<bool> CheckAndEscape(WaypointForTrack waypoint, WaypointForTrack? prevWaypoint, OpenCvSharp.Point2f position, int additionalTimeInMs)
     {
-        // 窗口选择：未脱困8秒；已执行第一套动作1.5秒；回头走成功后再次卡死4秒
-        var recordIntervalMs = _inTrap == 1 ? 1500 : 1000 + additionalTimeInMs;
-        var windowSize = _inTrap switch { 1 => 2, 2 => 4, _ => 8 };
-
-        if ((DateTime.UtcNow - _lastPositionRecord).TotalMilliseconds <= recordIntervalMs)
+        if (position == new OpenCvSharp.Point2f())
         {
             return false;
         }
-        _lastPositionRecord = DateTime.UtcNow;
+
+        // 窗口选择：未脱困8秒；已执行第一套动作1.5秒；回头走成功后再次卡死4秒
+        var recordIntervalMs = _inTrap == 1 ? 1500 : 1000 + additionalTimeInMs;
+        // 动作结束后的首个有效位置作为新基准，1.5 秒和 4 秒分别需要 1 个和 4 个完整采样间隔。
+        var firstAfterEscape = _inTrap != 0 && _prevPositions.Count == 0;
+        var now = DateTime.UtcNow;
+        var elapsedMs = (now - _lastPositionRecord).TotalMilliseconds;
+        if (_inTrap == 0 ? elapsedMs <= recordIntervalMs : !firstAfterEscape && elapsedMs < recordIntervalMs)
+        {
+            return false;
+        }
+        _lastPositionRecord = now;
         _prevPositions.Add(position);
-        if (_prevPositions.Count <= windowSize)
+        var windowSize = _inTrap switch { 1 => 2, 2 => 5, _ => 8 };
+        if (_prevPositions.Count < windowSize || (_inTrap == 0 && _prevPositions.Count == windowSize))
         {
             return false;
         }
@@ -63,15 +71,15 @@ public class TrapEscaper(CancellationToken ct)
         {
             // 第一套动作：轻量试探，回正常赶路，由1.5秒窗口再次判定是否仍卡死
             Logger.LogWarning("疑似卡死，执行第一套脱困动作...");
-            _inTrap = 1;
             await FirstTrial();
+            ResetSampling(1);
             return true;
         }
 
         if (_inTrap == 1)
         {
             // 第二套动作并回头朝上一个点跑
-            // 出口：距离卡死点>10m或回到上一个点（成功） / 3秒超时（失败，重试路线）
+            // 出口：距卡死点的地图图像曼哈顿距离超过10像素或回到上一个点（成功） / 3秒超时（失败，重试路线）
             Logger.LogWarning("第一套脱困无效，执行第二套脱困动作并回头走...");
             var escapeOk = await SecondTrialAndRunBack(waypoint, prevWaypoint, _prevPositions[^1]);
             if (!escapeOk)
@@ -79,7 +87,7 @@ public class TrapEscaper(CancellationToken ct)
                 throw new RetryException("卡死脱困失败，重试路线！");
             }
             Logger.LogInformation("卡死脱困成功，继续移动");
-            _inTrap = 2; // 回头走成功过，若同一点再次卡死则直接重试路线
+            ResetSampling(2); // 回头走成功过，若同一点再次卡死则直接重试路线
             return true;
         }
 
@@ -92,7 +100,12 @@ public class TrapEscaper(CancellationToken ct)
     /// </summary>
     public void Reset()
     {
-        _inTrap = 0;
+        ResetSampling(0);
+    }
+
+    private void ResetSampling(int round)
+    {
+        _inTrap = round;
         _prevPositions.Clear();
         _lastPositionRecord = DateTime.UtcNow;
     }
@@ -135,9 +148,9 @@ public class TrapEscaper(CancellationToken ct)
     /// 第二套动作：斜左上走300ms，然后朝上一个点回头跑
     /// </summary>
     /// <param name="waypoint">当前目标点（坐标识别用）</param>
-    /// <param name="prevWaypoint">上一个点，可能为空（为空时只按"距离卡死点10m"判定出口，不转向）</param>
+    /// <param name="prevWaypoint">上一个点，可能为空（为空时只按"距卡死点的地图图像曼哈顿距离超过10像素"判定出口，不转向）</param>
     /// <param name="stuckPosition">卡死点坐标</param>
-    /// <returns>true=脱困成功（距离卡死点>10m或回到上一个点）；false=3秒超时</returns>
+    /// <returns>true=脱困成功（距卡死点的地图图像曼哈顿距离超过10像素或回到上一个点）；false=3秒超时</returns>
     public async Task<bool> SecondTrialAndRunBack(WaypointForTrack waypoint, WaypointForTrack? prevWaypoint, OpenCvSharp.Point2f stuckPosition)
     {
         try
@@ -162,7 +175,12 @@ public class TrapEscaper(CancellationToken ct)
             {
                 position = Navigation.GetPosition(initialScreen, waypoint.MapName, waypoint.MapMatchMethod);
             }
-            if (prevWaypoint != null)
+            ct.ThrowIfCancellationRequested();
+            if (position == new OpenCvSharp.Point2f())
+            {
+                position = stuckPosition;
+            }
+            if (prevWaypoint != null && position != new OpenCvSharp.Point2f())
             {
                 var targetOrientation = Navigation.GetTargetOrientation(prevWaypoint, position);
                 await _rotateTask.WaitUntilRotatedTo(targetOrientation, 5);
@@ -175,21 +193,22 @@ public class TrapEscaper(CancellationToken ct)
             {
                 using var screen = CaptureToRectArea();
                 position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+                ct.ThrowIfCancellationRequested();
 
-                // 出口1：距离卡死点>10m 或 回到上一个点（距离<4）→ 脱困成功
-                var movedFar = position != new OpenCvSharp.Point2f() &&
+                // 超过3秒 → 脱困失败
+                if ((DateTime.UtcNow - startTime).TotalSeconds > 3)
+                {
+                    return false;
+                }
+
+                // 距卡死点的地图图像曼哈顿距离超过10像素 或 回到上一个点（距离<4）→ 脱困成功
+                var movedFar = stuckPosition != new OpenCvSharp.Point2f() && position != new OpenCvSharp.Point2f() &&
                                Math.Abs(position.X - stuckPosition.X) + Math.Abs(position.Y - stuckPosition.Y) > 10;
                 var backToPrev = prevWaypoint != null && position != new OpenCvSharp.Point2f() &&
                                  Navigation.GetDistance(prevWaypoint, position) < 4;
                 if (movedFar || backToPrev)
                 {
                     return true;
-                }
-
-                // 出口2：超过3秒 → 脱困失败
-                if ((DateTime.UtcNow - startTime).TotalSeconds > 3)
-                {
-                    return false;
                 }
 
                 await Delay(100, ct);

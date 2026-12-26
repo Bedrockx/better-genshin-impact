@@ -244,7 +244,10 @@ public partial class PathExecutor
                                 await AfterMoveToTarget(waypoint);
                             }
                         }
-                        _prevTrackWaypoint = waypoint;
+                        if (waypoint.Type != WaypointType.Orientation.Code)
+                        {
+                            _prevTrackWaypoint = waypoint;
+                        }
                     }
 
                     if (waypoints == waypointsList.Last())
