@@ -3818,13 +3818,8 @@ public class TpTask
     private bool TryGetBigMapRectFromCapture(
         ImageRegion imageRegion,
         string mapName,
-        out Rect bigMapInAllMapRect)
-    {
-        bigMapInAllMapRect = default;
-        var positioning = new BigMapPositioning(_tpConfig, Logger);
-        return positioning.CheckMap(imageRegion, out var zoom)
-               && TryGetBigMapRect(imageRegion, zoom, positioning, mapName, out bigMapInAllMapRect);
-    }
+        out Rect bigMapInAllMapRect) =>
+        TryGetBigMapRect(imageRegion, mapName, out bigMapInAllMapRect);
 
     private static bool TryConvertBigMapImageRect(
         string mapName,
