@@ -39,6 +39,8 @@ internal sealed class MarkerWalker(GameRuntime runtime)
         string? lastState = null;
         string? previousScene = null;
         bool pausePending = false;
+        Func<Mat?> capture = () => CaptureGameImageNoRetry(runtime.Capture);
+        Func<bool> canCapture = CheckInput;
 
         try
         {
@@ -67,8 +69,12 @@ internal sealed class MarkerWalker(GameRuntime runtime)
                     if (completed.IsCompletedSuccessfully) node.TapReleased(clock.ElapsedMilliseconds, keys.LastTapHeldMs);
                 }
                 NodeCommand command;
-                using (var frame = MapMarkerNavigation.CaptureFrame(runtime, ct))
+                using (var image = await CaptureWalkingImageAsync(capture, canCapture, ct))
                 {
+                    if (image == null || !CheckInput()) continue;
+                    using var content = new CaptureContent(image, 0, 0);
+                    var frame = content.CaptureRectArea;
+                    MapMarkerNavigation.CheckBinding(runtime, ct);
                     endJudgment?.Invoke(frame);
                     var scene = Bv.IsInBigMapUi(frame) ? "大地图" : Bv.IsInMainUi(frame) ? "主界面" : "其他";
                     if (scene != previousScene)
@@ -184,6 +190,24 @@ internal sealed class MarkerWalker(GameRuntime runtime)
             // 短按及松键等待期间的画面不能与松键后的新帧组成一圈扩张波纹。
             detector.Reset();
         }
+    }
+
+    // 公共截图的重试会在内部等待暂停，行走时必须先交回主循环松键、停表并丢弃旧观测。
+    internal static async ValueTask<Mat?> CaptureWalkingImageAsync(Func<Mat?> capture, Func<bool> canCapture,
+        CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!canCapture()) return null;
+            var image = capture();
+            if (image != null) return image;
+            ct.ThrowIfCancellationRequested();
+            if (!canCapture()) return null;
+            // 首次失败立即重试，后两次重试前才退避，末次失败直接退出。
+            if (attempt is 1 or 2) await Task.Delay(30, ct);
+        }
+        throw new InvalidOperationException("标记导航多次截图失败。");
     }
 
     // 每次按下时解析用户绑定，释放时复用同一输入通道和实际键码，包括鼠标疾跑。

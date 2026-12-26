@@ -1296,6 +1296,43 @@ public class MarkerNavigationTests
     }
 
     [Fact]
+    public async Task WalkingCaptureReturnsToPauseLoopWhenRetrySeesPause()
+    {
+        int captures = 0;
+        var image = await MarkerWalker.CaptureWalkingImageAsync(() =>
+        {
+            captures++;
+            return null;
+        }, () => captures < 2, default);
+        Assert.Null(image);
+        Assert.Equal(2, captures);
+    }
+
+    [Fact]
+    public async Task WalkingCaptureHonorsCancellationAndRetryLimit()
+    {
+        int captures = 0;
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await MarkerWalker.CaptureWalkingImageAsync(() =>
+            {
+                captures++;
+                stop.Cancel();
+                return null;
+            }, () => true, stop.Token));
+        Assert.Equal(1, captures);
+
+        captures = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await MarkerWalker.CaptureWalkingImageAsync(() =>
+            {
+                captures++;
+                return null;
+            }, () => true, default));
+        Assert.Equal(4, captures);
+    }
+
+    [Fact]
     public async Task LocalWaitCancellationReleasesMovementAndRestoresOuterToken()
     {
         using var outer = new CancellationTokenSource();
