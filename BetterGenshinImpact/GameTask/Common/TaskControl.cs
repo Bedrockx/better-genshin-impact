@@ -61,6 +61,9 @@ public class TaskControl
         if (preferred.CanBeCanceled) return preferred;
         if (App.GetService<IRecoverySession>() is { IsCurrentRecoveryExecution: true } recovery)
             return recovery.CurrentRecoveryToken;
+        // 与局部路线取消合并时，无令牌重试应先继承当前操作，不能回退到整条任务的令牌。
+        var local = TaskWaitScope.CurrentToken;
+        if (local.CanBeCanceled) return local;
         return CancellationContext.Instance.IsCurrentTaskExecution
             ? CancellationContext.Instance.ResolveToken()
             : CancellationContext.Instance.CurrentFlowToken;
