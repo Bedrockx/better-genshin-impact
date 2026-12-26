@@ -158,7 +158,28 @@ public class AutoFightJsonTask : ISoloTask
         try
         {
             LogScreenResolution();
+            if (_taskParam.PreBattlePreparationEnabled)
+            {
+                Logger.LogInformation("JSON 策略：等待 1800ms 后识别队伍");
+                await Delay(1800, _ct);
+            }
+
             var combatScenes = CombatScenes.GetCombatScenesWithRetry();
+
+            if (_taskParam.PreBattlePreparationEnabled)
+            {
+                Logger.LogInformation("JSON 策略：识别队伍后前进 1200ms");
+                _ct.ThrowIfCancellationRequested();
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                try
+                {
+                    await Delay(1200, _ct);
+                }
+                finally
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                }
+            }
     
             // 收集当前队伍角色名
             foreach (var avatar in combatScenes.GetAvatars())

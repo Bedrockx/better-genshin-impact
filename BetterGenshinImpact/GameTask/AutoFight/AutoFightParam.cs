@@ -69,6 +69,10 @@ public class AutoFightParam : BaseTaskParam
     /// 单次回点超时（毫秒），整段回点动作（转向+移动）的总预算，默认2000，仅 JSON 策略生效
     /// </summary>
     public int BackToFightTimeoutMs { get; set; } = 2000;
+    /// <summary>
+    /// 幽境危战 JSON 策略开局准备：等待 1800ms 后识别队伍，识别完成后前进 1200ms 再开始战斗。
+    /// </summary>
+    public bool PreBattlePreparationEnabled { get; set; } = false;
     public bool EnableCombatTargeting { get; set; } = false;
     public int TargetingDetectionInterval { get; set; } = 50;
     public bool DrawRecognitionResults { get; set; } = true;
