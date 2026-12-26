@@ -1,5 +1,6 @@
 using BetterGI.Plugin.GeminiTeleport;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using OpenCvSharp;
 
@@ -60,6 +61,56 @@ public class GeminiLandmarksTests
             Assert.False(GeminiLandmarks.TryLocate(invalid, "Teyvat", 3.8125, out _, out _));
         empty.Dispose();
         Assert.False(GeminiLandmarks.TryLocate(empty, "Teyvat", 3.8125, out _, out _));
+    }
+
+    [Fact]
+    public void ParallelDetectionPreservesOrderOnStridedFrame()
+    {
+        using var canvas = new Mat(1100, 1950, MatType.CV_8UC1, Scalar.All(30));
+        using var frame = new Mat(canvas, new Rect(5, 9, 1921, 1081));
+        Assert.False(frame.IsContinuous());
+        Project(frame, "Teyvat", 9861.824, -1762.9348, 2.3386 / 3.8125);
+        var serial = MapLandmarkDetector.Detect(frame);
+        Assert.Contains(serial, hit => hit.Kind == LandmarkKind.Statue);
+        Assert.Contains(serial, hit => hit.Kind == LandmarkKind.Waypoint);
+        Assert.Equal(serial, MapLandmarkDetector.DetectParallel(frame));
+    }
+
+    [Fact]
+    public void ParallelDetectionMatchesSerialAtEdgesAndOnSmallFrames()
+    {
+        using var icon = GameTaskManager.LoadAssetImage("AutoTrackPath", "MapWaypointCore.png", 1920, 1080, ImreadModes.Grayscale);
+        using var core = new Mat(icon, new Rect(2, 3, 21, 15));
+        Assert.Single(MapLandmarkDetector.Detect(core));
+        Assert.Equal(MapLandmarkDetector.Detect(core), MapLandmarkDetector.DetectParallel(core));
+        using var frame = new Mat(111, 193, MatType.CV_8UC1, Scalar.All(96));
+        Point[] positions = [new(0, 0), new(172, 0), new(0, 96), new(172, 96), new(31, 31), new(62, 51), new(101, 60)];
+        foreach (var p in positions)
+        {
+            using var roi = new Mat(frame, new Rect(p, core.Size()));
+            core.CopyTo(roi);
+        }
+        var serial = MapLandmarkDetector.Detect(frame);
+        Assert.Equal(positions.Length, serial.Count);
+        Assert.Equal(serial, MapLandmarkDetector.DetectParallel(frame));
+    }
+
+    [Fact]
+    public void ParallelDetectionRejectsInvalidAndOvercrowdedImages()
+    {
+        using var icon = GameTaskManager.LoadAssetImage("AutoTrackPath", "MapWaypointCore.png", 1920, 1080, ImreadModes.Grayscale);
+        using var core = new Mat(icon, new Rect(2, 3, 21, 15));
+        using var dense = new Mat();
+        Cv2.Repeat(core, 33, 33, dense);
+        using var empty = new Mat();
+        using var color = icon.CvtColor(ColorConversionCodes.GRAY2BGR);
+        using var wide = new Mat(15, 32769, MatType.CV_8UC1);
+        using var oversized = new Mat(2049, 4096, MatType.CV_8UC1);
+        foreach (var invalid in new[] { empty, color, wide, oversized, dense })
+        {
+            Assert.Empty(MapLandmarkDetector.Detect(invalid));
+            Assert.Empty(MapLandmarkDetector.DetectParallel(invalid));
+        }
     }
 
     private static void Project(Mat frame, string map, double x, double y, double scale, int limit = int.MaxValue)

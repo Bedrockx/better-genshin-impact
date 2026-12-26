@@ -29,7 +29,7 @@ internal static class GeminiLandmarks
                 _ => zoom
             };
             var locator = LandmarkLocator.ForMap(map.ToString());
-            var icons = MapLandmarkDetector.Detect(gray);
+            var icons = MapLandmarkDetector.DetectParallel(gray);
             // 缩放只用于约束候选比例，最终视口使用地标拟合得到的实际比例。
             double scaleFactor = 2.361 * (zoom / networkZoom);
             var grid = locator.EstimateGrid(icons, gray.Width, zoom, scaleFactor, out _, gray.Height);

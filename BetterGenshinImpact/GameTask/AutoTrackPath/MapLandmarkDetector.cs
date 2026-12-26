@@ -1,6 +1,7 @@
 using OpenCvSharp;
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using static BetterGenshinImpact.GameTask.AutoTrackPath.LandmarkKind;
 
 namespace BetterGenshinImpact.GameTask.AutoTrackPath;
@@ -46,8 +47,13 @@ internal static class MapLandmarkDetector
         return new Template(fine, Downsample(0), kind == Waypoint ? Downsample(1) : null, kind, gate, threshold, x, y);
     }
 
+    public static List<MapLandmark> Detect(Mat gray) => DetectCore(gray, 1);
+
+    // 仅基米传送并行粗筛，最多使用一半逻辑核心，避免抢占游戏和截图线程。
+    internal static List<MapLandmark> DetectParallel(Mat gray) => DetectCore(gray, Math.Min(4, Environment.ProcessorCount / 2));
+
     // 捕获层已将高分辨率截图等比归一化，保留实际视口宽高。
-    public static List<MapLandmark> Detect(Mat gray)
+    private static List<MapLandmark> DetectCore(Mat gray, int workers)
     {
         if (gray.Empty() || gray.Type() != MatType.CV_8UC1 || gray.Width < 18 || gray.Height < 15 ||
             gray.Width > 32768 || gray.Height > 32768 || gray.Total() > 8 * 1024 * 1024) return [];
@@ -56,10 +62,13 @@ internal static class MapLandmarkDetector
         using var contiguous = gray.IsContinuous() ? null : gray.Clone();
         var image = contiguous ?? gray;
         using var half = image.Resize(new Size(), .5, .5, InterpolationFlags.Area);
+        // 半图每像素一份 float 分数。四份分数矩阵共约 16 MiB 时封顶，更大视口逐模板计算。
+        using var buffers = workers >= 2 && image.Total() <= 4 * 1024 * 1024 ? new ResourcesTracker() : null;
+        var prepared = buffers == null ? null : MatchInParallel(image, half, buffers, workers);
         foreach (var t in _templates.Value)
         {
             if (image.Width < t.Fine.Width || image.Height < t.Fine.Height) continue;
-            if (!TryRefine(image, half, t, hits))
+            if (!TryRefine(image, half, t, hits, prepared))
             {
                 // 小图或过密候选退回原图匹配。异常密集的最终命中不送入后续两两配对。
                 using var scores = new Mat();
@@ -82,21 +91,39 @@ internal static class MapLandmarkDetector
         return hits;
     }
 
+    // 主线程分配每种模板和采样相位的独立输出。工作线程只读半图，命中、去重仍按原顺序进行。
+    private static Dictionary<Mat, Mat> MatchInParallel(Mat image, Mat half, ResourcesTracker buffers, int workers)
+    {
+        var jobs = new Dictionary<Mat, Mat>(ReferenceEqualityComparer.Instance);
+        foreach (var t in _templates.Value)
+        {
+            if (image.Width < t.Fine.Width + 2 * Radius || image.Height < t.Fine.Height + 2 * Radius) continue;
+            jobs.Add(t.Coarse, buffers.NewMat());
+            if (t.Shifted != null) jobs.Add(t.Shifted, buffers.NewMat());
+        }
+        Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = workers },
+            job => Cv2.MatchTemplate(half, job.Key, job.Value, TemplateMatchModes.CCoeffNormed));
+        return jobs;
+    }
+
     // 粗筛只生成候选。小图或异常密集的候选交给全图匹配，避免分配过大的坐标数组和窗口。
-    private static bool TryRefine(Mat image, Mat half, Template t, List<MapLandmark> hits)
+    private static bool TryRefine(Mat image, Mat half, Template t, List<MapLandmark> hits, Dictionary<Mat, Mat>? prepared)
     {
         int w = t.Fine.Width + 2 * Radius, h = t.Fine.Height + 2 * Radius;
         if (image.Width < w || image.Height < h) return false;
-        using var scores = new Mat();
-        using var peaks = new Mat();
-        Cv2.MatchTemplate(half, t.Coarse, scores, TemplateMatchModes.CCoeffNormed);
-        // 两种采样相位共用候选窗口，原图精验始终使用同一份完整模板。
-        if (t.Shifted != null)
+        using var local = prepared == null ? new ResourcesTracker() : null;
+        Mat Score(Mat pattern)
         {
-            using var other = new Mat();
-            Cv2.MatchTemplate(half, t.Shifted, other, TemplateMatchModes.CCoeffNormed);
-            Cv2.Max(scores, other, scores);
+            if (prepared != null) return prepared[pattern];
+            var result = local!.NewMat();
+            Cv2.MatchTemplate(half, pattern, result, TemplateMatchModes.CCoeffNormed);
+            return result;
         }
+
+        var scores = Score(t.Coarse);
+        // 两种采样相位共用候选窗口，原图精验始终使用同一份完整模板。
+        if (t.Shifted != null) Cv2.Max(scores, Score(t.Shifted), scores);
+        using var peaks = new Mat();
         Cv2.InRange(scores, new Scalar(t.Gate), new Scalar(1.001), peaks);
         int count = Cv2.CountNonZero(peaks);
         if (count == 0) return true;
