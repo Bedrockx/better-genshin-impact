@@ -22,6 +22,7 @@ public static class ESkillCdTracker
         ["莉奈娅"] = FallbackType.SetFull,
         ["玛薇卡"] = FallbackType.MinRemaining,
         ["法尔伽"] = FallbackType.MinRemaining,
+        ["安娜丝塔夏"] = FallbackType.SetFull,
     };
 
     // 只在短暂读写记录时持有 Sync。识别按单次施放串行，不占用其他角色或查询的锁。
