@@ -24,8 +24,9 @@ public class MapEditorWebBridge
 
     public async Task RunPathing(string json)
     {
-        await ScriptService.StartGameTask();
-        SystemControl.ActivateWindow();
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null) return;
+        if (!await ScriptService.StartGameTask(cancellationToken: flow.Token)) return;
         await new TaskRunner().RunThreadAsync(async () =>
         {
             var task = PathingTask.BuildFromJson(json);

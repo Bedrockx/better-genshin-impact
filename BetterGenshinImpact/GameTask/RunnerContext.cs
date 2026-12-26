@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Script.Group;
@@ -42,7 +42,7 @@ public class RunnerContext : Singleton<RunnerContext>
     /// <summary>
     /// 暂停实现
     /// </summary>
-    public Dictionary<string, ISuspendable> SuspendableDictionary = new();
+    public readonly ConcurrentDictionary<string, ISuspendable> SuspendableDictionary = new();
     
     /// <summary>
     /// 是否正在自动领取派遣任务
@@ -60,7 +60,11 @@ public class RunnerContext : Singleton<RunnerContext>
     /// 实时触发器暂停计数（沿用"暂停自动拾取"的名称），大于0时全部实时触发器暂停，等于0时不限制。
     /// 由 TaskTriggerDispatcher 在每帧开始时检查，暂停期间不调用任何触发器的 OnCapture，截图、遮罩跟随等照常。
     /// </summary>
-    public int AutoPickTriggerStopCount { get; private set; } = 0;
+    public int AutoPickTriggerStopCount => _autoPickStopCount + (TriggersPausedByCoordinator ? 1 : 0);
+
+    private int _autoPickStopCount;
+    // 协调器有独立的暂停份额，任务内部的配对恢复只操作自己的计数。
+    internal volatile bool TriggersPausedByCoordinator;
 
 
 
@@ -145,7 +149,7 @@ public class RunnerContext : Singleton<RunnerContext>
         IsSuspend = false;
         isAutoFetchDispatch = false;
         SuspendableDictionary.Clear();
-        AutoPickTriggerStopCount = 0;
+        _autoPickStopCount = 0;
         taskProgress = null;
         IsPreExecution = false;
     }
@@ -155,7 +159,7 @@ public class RunnerContext : Singleton<RunnerContext>
     /// </summary>
     public void StopAutoPick(int time = -1)
     {
-        AutoPickTriggerStopCount++;
+        _autoPickStopCount++;
         Logger.LogInformation("暂停自动拾取拾取:"+AutoPickTriggerStopCount);
         ResumeAutoPick(time);
     }
@@ -176,9 +180,9 @@ public class RunnerContext : Singleton<RunnerContext>
        
         if (time <= 0)
         {
-            if (AutoPickTriggerStopCount>0)
+            if (_autoPickStopCount > 0)
             {
-                AutoPickTriggerStopCount--;
+                _autoPickStopCount--;
                 Logger.LogInformation("恢复自动拾取:"+AutoPickTriggerStopCount);
             }
         }
@@ -188,7 +192,7 @@ public class RunnerContext : Singleton<RunnerContext>
             {
                 while (time>0)
                 {
-                    if (AutoPickTriggerStopCount == 0)
+                    if (_autoPickStopCount == 0)
                     {
                         return;
                     }
@@ -209,7 +213,7 @@ public class RunnerContext : Singleton<RunnerContext>
     {
         try
         {
-            AutoPickTriggerStopCount++;
+            _autoPickStopCount++;
             await taskFactory();
         }
         finally

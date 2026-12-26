@@ -32,6 +32,7 @@ public sealed class Win32RuntimeProvider(
         var config = configService.Get();
         DisableGenshinHdrIfNeeded(config);
 
+        var linkedStart = false;
         var hWnd = SystemControl.FindGenshinImpactHandle();
         if (hWnd == IntPtr.Zero)
         {
@@ -64,6 +65,8 @@ public sealed class Win32RuntimeProvider(
                     // 启动失败的提示已由 StartFromLocalAsync 给出
                     return null;
                 }
+
+                linkedStart = true;
             }
 
             if (hWnd == IntPtr.Zero)
@@ -74,7 +77,9 @@ public sealed class Win32RuntimeProvider(
         }
 
         ct.ThrowIfCancellationRequested();
-        return AttachTo(hWnd);
+        var runtime = AttachTo(hWnd);
+        runtime.IsLinkedStart = linkedStart;
+        return runtime;
     }
 
     /// <summary>
