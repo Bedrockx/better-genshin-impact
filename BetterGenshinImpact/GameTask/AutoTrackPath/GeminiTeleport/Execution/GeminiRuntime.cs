@@ -53,7 +53,7 @@ internal sealed class GeminiRuntime(CancellationToken ct)
     internal void EnsureActive()
     {
         CheckBinding();
-        if (RunnerContext.Instance.IsSuspend || (Window.RequiresForeground && !Window.IsForeground))
+        if (RunnerContext.Instance.IsSuspend || WindowNeedsActivation())
         {
             // 暂停会释放按键，恢复后必须重新识别地图，不能接着发送原拖动的剩余位移。
             bool interrupted = _holdingLeft;
@@ -64,7 +64,7 @@ internal sealed class GeminiRuntime(CancellationToken ct)
 
             TaskControl.TrySuspend(ct);
             CheckBinding();
-            if (Window.RequiresForeground && !Window.IsForeground)
+            if (WindowNeedsActivation())
             {
                 TaskControl.Sleep(1, ct);
                 CheckBinding();
@@ -76,6 +76,9 @@ internal sealed class GeminiRuntime(CancellationToken ct)
             }
         }
     }
+
+    private bool WindowNeedsActivation()
+        => Window.RequiresForeground ? !Window.IsForeground : Window.IsMinimized;
 
     internal void PressLeft()
     {
@@ -112,6 +115,7 @@ internal sealed class GeminiRuntime(CancellationToken ct)
     internal async Task Delay(int milliseconds, CancellationToken token)
     {
         EnsureActive();
+        // 集成版宿主的等待已支持局部令牌，同时负责请求网络检查。
         await TaskControl.Delay(milliseconds, token);
         EnsureActive();
     }
