@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
 namespace BetterGenshinImpact.GameTask.AutoPick;
@@ -85,7 +86,14 @@ internal sealed class MojangPickLearning
     private readonly record struct Wheel(long At, int Y, Target Current, int Gap, bool Trial, long? UnchangedAt = null);
     private readonly record struct Approach(int Y, Target Row);
     private Approach? _approach;
-    private bool _triedInPrompt;
+    // 观测中断只丢弃待核实的画面。调度器跳轮、切档或重建触发器不能替代真实的 F 消失。
+    private sealed class PromptState
+    {
+        public bool Tried;
+    }
+
+    private static readonly ConditionalWeakTable<AutoPickConfig, PromptState> Prompts = new();
+    private PromptState _prompt = null!;
     private int _misses;
     private bool _failed;
     private bool _checkedBottom;
@@ -106,12 +114,12 @@ internal sealed class MojangPickLearning
     }
 
     private bool CanTry(TrialKind kind, MojangTrialProgress progress) =>
-        !_triedInPrompt && progress.EvidenceCount == 3 && progress.Operations >= Required(kind, progress.Recovering);
+        !_prompt.Tried && progress.EvidenceCount == 3 && progress.Operations >= Required(kind, progress.Recovering);
 
     private long StartTrial(TrialKind kind, MojangTrialProgress progress)
     {
         // 即使后续被打断或没有新画面，也不能再用这批资格。试用本身不计入下一批。
-        _triedInPrompt = true;
+        _prompt.Tried = true;
         var consumed = progress.Consume();
         Publish(kind switch
         {
@@ -175,7 +183,7 @@ internal sealed class MojangPickLearning
         _misses = 0;
         _fastestInPrompt = int.MaxValue;
         _wheelReference = 0;
-        _triedInPrompt = _failed = _checkedBottom = _wheelVerified = false;
+        _failed = _checkedBottom = _wheelVerified = false;
     }
 
     internal void Begin(AutoPickConfig config, string source, object? project, long now, bool persist = true)
@@ -202,6 +210,7 @@ internal sealed class MojangPickLearning
         Reset();
         _previousFrame = now;
         _config = config;
+        _prompt = Prompts.GetValue(config, static _ => new PromptState());
         _snapshot = stored;
         _level = level;
         _persist = persist;
@@ -602,6 +611,7 @@ internal sealed class MojangPickLearning
                 FailedRounds = _failed ? Increment(s.FailedRounds) : s.FailedRounds
             });
         }
+        _prompt.Tried = false;
         ClearPrompt();
     }
 

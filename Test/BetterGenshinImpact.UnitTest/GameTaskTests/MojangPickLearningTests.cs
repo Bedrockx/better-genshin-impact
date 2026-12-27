@@ -1024,6 +1024,40 @@ public class MojangPickLearningTests
         Assert.Equal(0, l.Timing.RepeatProgress.Operations);
     }
 
+    [Theory]
+    [InlineData("连续", 600)]
+    [InlineData("超窗", 601)]
+    [InlineData("跳轮", 200)]
+    [InlineData("切档", 200)]
+    [InlineData("重建", 200)]
+    public void MissingFramesDoNotReleaseTheTrialUntilThePromptDisappears(string scenario, int gap)
+    {
+        var c = new AutoPickConfig { MojangLearningLevel = 3 };
+        var l = new MojangPickLearning();
+        l.Begin(c, "试用", null, 0);
+        long t = QualifySingle(l, 0, 32);
+        t = QualifyWheel(l, t, 9);
+        t = QualifyRepeat(l, t, 16);
+        var pair = Plan(451, First, Second, Blocked);
+        var one = Plan(487, First);
+        var trial = l.SelectDelays(pair, true);
+        Assert.Equal(15, trial.Repeat);
+        l.Completed(pair, t, 24, trial, 15);
+        if (scenario == "跳轮") l.Reset();
+        if (scenario == "切档") c.MojangLearningLevel = 5;
+        if (scenario == "重建") l = new MojangPickLearning();
+        t += gap;
+        l.Begin(c, "试用", null, t);
+        if (scenario == "连续") Assert.NotNull(l.TakeBatch());
+        else Assert.Null(l.TakeBatch());
+        Assert.Equal(96, l.SelectDelays(one, true).After);
+        l.Scrolled(t, t, 0, null, false);
+        l.ExpectBottom(631, Blocked, t);
+        Assert.False(l.CanCheckBottom(t + 156, 631));
+        l.EndPrompt(t + 200);
+        Assert.Equal(94, l.SelectDelays(one, true).After);
+    }
+
     [Fact]
     public void CountsAloneCannotReplaceSuccessfulEvidenceAndThreeKeysAreOneBatch()
     {
