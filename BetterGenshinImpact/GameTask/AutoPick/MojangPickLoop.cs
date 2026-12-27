@@ -6,12 +6,13 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Script.Group;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
-using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
-using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.Core.Mask;
 using Fischless.WindowsInput;
@@ -20,6 +21,118 @@ using OpenCvSharp;
 using Vanara.PInvoke;
 
 namespace BetterGenshinImpact.GameTask.AutoPick;
+
+/// <summary>只在本次脚本执行期间使用组名单。通用 CurrentScriptProject 在任务结束后仍可指向上个项目。</summary>
+internal sealed class MojangPickProject : IDisposable
+{
+    private static MojangPickProject? _current;
+    internal static MojangPickProject? Current => Volatile.Read(ref _current);
+    internal ScriptGroupProject Project { get; }
+
+    internal MojangPickProject(ScriptGroupProject project)
+    {
+        Project = project;
+        Interlocked.Exchange(ref _current, this);
+    }
+
+    public void Dispose() => Interlocked.CompareExchange(ref _current, null, this);
+}
+
+/// <summary>记录调度器取图前的输入环境。等待、二次确认、连续按键或滚动期间发生切换就放弃本帧。</summary>
+internal readonly record struct MojangPickScope(GameRuntime? Runtime, CancellationTokenSource? Cancellation,
+    object? Owner, MojangPickProject? Session, AutoPickGroupConfig? Group, HashSet<string>? White, HashSet<string>? Black,
+    int ListVersion, AutoPickConfig Config, bool Test, int Level, string Key, int Confirm, int Repeat,
+    int Distance, double Threshold, bool Mojang = true)
+{
+    internal static MojangPickScope Create(GameRuntime? runtime, AutoPickConfig config, object owner,
+        MojangPickProject? session = null, CancellationTokenSource? cancellation = null)
+    {
+        var group = session?.Project.GroupInfo?.Config.AutoPickConfig;
+        return new(runtime, cancellation, owner, session, group, group?.WhiteList, group?.BlackList,
+            AutoPickTrigger.ListVersion, config, config.TestModeEnabled, config.MojangLearningLevel, config.PickKey,
+            config.ConfirmInterval, config.RepeatFInterval, config.ScrollDistance, config.MojangMatchThreshold, config.MojangMatchEnabled);
+    }
+
+    internal static bool CanInput(InputBackendKind kind, bool foreground) =>
+        kind == InputBackendKind.Win32 && foreground;
+
+    internal bool Accepts(MojangPickScope current) => Owner != null && this == current
+        && Cancellation?.IsCancellationRequested != true;
+
+    internal bool SameRequest => Accepts(TaskTriggerDispatcher.Instance().ReadPickScope(
+        TaskContext.Instance().Runtime, TaskContext.Instance().Config.AutoPickConfig));
+
+    // 有任务租约时还需复核宿主的网络暂停源。无任务的全局拾取保持原前台检查。
+    internal bool AllowsPickup(bool suspended, Func<bool>? networkPaused = null) =>
+        !suspended && (Owner is TaskTriggerDispatcher || networkPaused?.Invoke() != true);
+
+    internal bool Current => Mojang && Runtime is { } runtime && SameRequest
+        && ReferenceEquals(runtime.Input, InputHub.Backend)
+        && CanInput(runtime.Input.Kind, runtime.Window.IsForeground)
+        && AllowsPickup(RunnerContext.Instance.IsSuspend)
+        && RunnerContext.Instance.AutoPickTriggerStopCount == 0;
+}
+
+/// <summary>所有档位共用上一次滚动的截止时间。切档和重置观测不能提前恢复输入。</summary>
+internal struct MojangWheelWait
+{
+    private long _until;
+
+    internal bool Waiting(long frame) => frame < _until;
+
+    internal void Start(long end, AutoPickConfig config, MojangPickLearning learning) =>
+        _until = end + (learning.Active ? learning.Timing.WheelMs : Math.Max(0, config.ScrollAfterInterval));
+}
+
+/// <summary>一次扫描得到的连续拾取列表。未知行和拒绝项都截断计划，不跨行发键。</summary>
+internal sealed class MojangPickBatch
+{
+    private readonly List<MojangMatchResult> _rows;
+    internal IReadOnlyList<MojangMatchResult> Rows => _rows;
+    internal MojangMatchResult? Boundary { get; private set; }
+    internal int Y { get; }
+
+    private MojangPickBatch(MojangMatchResult first, int y)
+    {
+        _rows = [first];
+        Y = y;
+    }
+
+    internal static MojangPickBatch Plan(MojangMatchResult first, int y, int scanCount,
+        Func<int, MojangMatchResult?> read, Func<string, bool> allowed)
+    {
+        var plan = new MojangPickBatch(first, y);
+        for (int k = 1; k <= scanCount; k++)
+        {
+            if (read(k) is not { } row) break;
+            if (!allowed(row.Name))
+            {
+                plan.Boundary = row;
+                break;
+            }
+            plan._rows.Add(row);
+        }
+        return plan;
+    }
+
+    // 发键阶段没有图片或识别回调。每键沿用输入和名单保护，任何中断都不能当成完整批次。
+    internal bool Send(int interval, int afterDelay, Func<MojangMatchResult, (long Start, long End)?> press, Func<int, bool> wait,
+        out long lastReturn, out long longestGap)
+    {
+        lastReturn = longestGap = 0;
+        long previousStart = 0;
+        if (interval <= 0 && _rows.Count > 1) return false;
+        for (int i = 0; i < _rows.Count; i++)
+        {
+            if (i > 0 && !wait(interval)) return false;
+            if (press(_rows[i]) is not { } key) return false;
+            if (i > 0) longestGap = Math.Max(longestGap, key.Start - previousStart);
+            previousStart = key.Start;
+            lastReturn = key.End;
+        }
+        return wait(afterDelay);
+    }
+}
 
 /// <summary>
 /// 莫版拾取外层循环：截图检测 F 键 -> 内层识别 -> 交互/滚轮。
@@ -65,6 +178,31 @@ public sealed class MojangPickLoop
     private int _unknownStreak;
 
     private readonly MojangPickFilter _filter = new();
+    private readonly MojangPickLearning _learning = new();
+    private MojangPickScope _scope;
+    private MojangWheelWait _wheelWait;
+
+    internal void ResetObservation()
+    {
+        _scope = default;
+        _learning.Reset();
+        _skipConfirm = false;
+        _unknownStreak = 0;
+    }
+
+    private bool CanContinue() => _scope.Current && (!_learning.Active || _learning.Current);
+
+    private bool WaitWhileCurrent(int ms)
+    {
+        long end = MojangPickLearning.NowMs + ms;
+        while (CanContinue())
+        {
+            long left = end - MojangPickLearning.NowMs;
+            if (left <= 0) return true;
+            Thread.Sleep((int)Math.Min(left, 50));
+        }
+        return false;
+    }
 
     /// <summary>自动截图保存根目录（按颜色分子目录，收集后拷回源码素材目录跑 generate_templates.py）。</summary>
     private static readonly string ScreenshotRootDir = Global.Absolute(@"GameTask\AutoPick\Assets\原图\自动截图");
@@ -79,6 +217,7 @@ public sealed class MojangPickLoop
     /// <summary>重新加载黑名单。</summary>
     public void InitFilter()
     {
+        ResetObservation();
         _filter.Init();
     }
 
@@ -88,9 +227,8 @@ public sealed class MojangPickLoop
     /// </summary>
     private void SyncGroupFilter()
     {
-        var project = RunnerContext.Instance.CurrentScriptProject;
-        var groupName = project?.GroupInfo?.Name;
-        var groupConfig = project?.GroupInfo?.Config.AutoPickConfig;
+        var groupName = _scope.Session?.Project.GroupInfo?.Name;
+        var groupConfig = _scope.Group;
 
         var previousGroupName = _filter.CurrentGroupName;
         _filter.SetCurrentGroup(groupName, groupConfig);
@@ -159,16 +297,66 @@ public sealed class MojangPickLoop
     /// <summary>
     /// 执行一轮外层循环。
     /// </summary>
-    public void Tick(CaptureContent content, Region foundRectArea, AutoPickAssets assets, double scale)
+    internal void Tick(CaptureContent content, Region foundRectArea, AutoPickAssets assets, double scale,
+        MojangPickScope scope, long now)
     {
-        SyncGroupFilter();
+        if (!scope.Current)
+        {
+            ResetObservation();
+            return;
+        }
 
-        var testMode = TaskContext.Instance().Config.AutoPickConfig.TestModeEnabled;
-        if (!testMode)
+        if (_scope != scope)
+        {
+            ResetObservation();
+            _scope = scope;
+        }
+
+        var config = scope.Config;
+        var testMode = scope.Test;
+        if (content.CaptureRectArea.Width < 1920 || content.CaptureRectArea.Height < 1080
+            || MojangPickLearning.NowMs - now > 180)
+        {
+            ResetObservation();
+            return;
+        }
+        if (scope.Level is >= 1 and <= 5 && !testMode)
+        {
+            var runtime = scope.Runtime!;
+            var source = FormattableString.Invariant($"{runtime.Capture.GetType().Name}/{runtime.Input.GetType().Name}/{content.TimerInterval}/{config.PickKey}/{config.ScrollDistance}/{config.ScrollInterval}/{config.ConfirmInterval}");
+            _learning.Begin(config, source, scope.Session, now, InstanceBootstrap.Current.Context.IsRoot);
+            // 滚后仍能看见调度器已经定位的 F。消失时只结算一次，禁止把两轮拼起来。
+            if (foundRectArea.IsEmpty())
+            {
+                if (!CanContinue())
+                {
+                    ResetObservation();
+                    return;
+                }
+                _skipConfirm = false;
+                _unknownStreak = 0;
+                EndPrompt(now);
+            }
+        }
+
+        bool early = _wheelWait.Waiting(now);
+        if (early && (foundRectArea.IsEmpty() || !_learning.CanCheckBottom(now, foundRectArea.Y))) return;
+
+        // 满背包识别可能耗时较长，不把这段时间计入列表响应，也不沿用等待期间失效的名单。
+        CheckBagFull(content);
+        if (!CanContinue() || MojangPickLearning.NowMs - now > 180)
+        {
+            ResetObservation();
+            return;
+        }
+
+        if (!testMode && !foundRectArea.IsEmpty())
         {
             RemoveTestDraw();
         }
 
+        // 每批仅交给紧邻的下一次正常识别。无 F、未匹配或复检失败都直接放弃反馈。
+        var previous = _learning.TakeBatch();
         if (foundRectArea.IsEmpty())
         {
             // 无 F 图标：清除二次确认失败标记，避免残留到后续轮次
@@ -184,12 +372,13 @@ public sealed class MojangPickLoop
             // 无 F 图标：存在滚轮图标则向下滚动一次，否则不操作
             if (HasScrollIcon(content.CaptureRectArea))
             {
-                ScrollTimes(1);
+                ScrollTimes(1, noPrompt: true);
             }
 
             return;
         }
 
+        SyncGroupFilter();
         if (testMode)
         {
             DrawTest(foundRectArea, null);
@@ -197,6 +386,37 @@ public sealed class MojangPickLoop
 
         // 有 F 图标：内层识别右侧物品（占位：识别到即视为需要交互，后续再细化判定）
         var result = MojangMatch.Instance.Match(content.CaptureRectArea.SrcMat, foundRectArea, scale);
+
+        if (early)
+        {
+            // 短试仅允许原本就会发生的一次底部下滚。画面或名单不符时守住原截止时间。
+            if (CanContinue() && !_skipConfirm && scope.Confirm == 0 && scope.Distance == 120
+                && result is { } bottom && HasScrollIcon(content.CaptureRectArea) && !ShouldInteract(bottom.Name)
+                && _learning.AcceptBottom(now, foundRectArea.Y, bottom))
+            {
+                ScrollTimes(1, foundRectArea.Y, bottom, trial: true);
+            }
+            return;
+        }
+
+        if (_learning.Active)
+        {
+            var before = _learning.Timing;
+            if (!CanContinue())
+            {
+                ResetObservation();
+                return;
+            }
+            bool wait = _learning.Observe(now, foundRectArea.Y, result, HasScrollIcon(content.CaptureRectArea),
+                result is { } row && ShouldInteract(row.Name));
+            var after = _learning.Timing;
+            if (LogLevel >= 2 && !ReferenceEquals(before, after))
+            {
+                _logger.LogInformation("莫版学习 交互={Delay:F1}ms/{Switches} 连点={Repeat:F1}ms/{Repeats} 滚后={Wheel}ms 及时轮={Timely} 失败轮={Failed}",
+                    after.InteractionMs, after.Switches, after.RepeatMs, after.Repeats, after.WheelMs, after.TimelyRounds, after.FailedRounds);
+            }
+            if (wait) return;
+        }
 
         if (result is null)
         {
@@ -253,21 +473,28 @@ public sealed class MojangPickLoop
             return;
         }
 
-        var config = TaskContext.Instance().Config.AutoPickConfig;
         var repeatFInterval = config.RepeatFInterval;
         var confirmInterval = config.ConfirmInterval;
 
         // 二次识别：由 ConfirmInterval 配置决定，与连点 F 无关
         if (confirmInterval > 0)
         {
-            Thread.Sleep(confirmInterval);
-            using var newCapture = TaskControl.CaptureToRectArea();
+            if (!WaitWhileCurrent(confirmInterval)) return;
+            // 只使用本轮绑定的截图器，空帧交给下一轮。这里不能进入任务的重试、激活或暂停循环。
+            long confirmationAt = MojangPickLearning.NowMs;
+            using var confirmation = _scope.Runtime!.Capture.Capture();
+            if (confirmation == null || !CanContinue()) return;
+            using var confirmedContent = new CaptureContent(confirmation.Frame, 0, 0);
+            var newCapture = confirmedContent.CaptureRectArea;
             using var newFound = newCapture.Find(assets.PickRo);
             if (newFound.IsEmpty())
             {
+                if (CanContinue() && MojangPickLearning.NowMs - confirmationAt <= 180)
+                    EndPrompt(confirmationAt);
                 return; // 二次确认时 F 键消失，本轮结束
             }
 
+            if (!CanContinue()) return;
             if (!MojangMatch.Instance.ConfirmMatch(newCapture.SrcMat, newFound, scale, r.Name, r.ColorIndex))
             {
                 _skipConfirm = true;
@@ -275,65 +502,89 @@ public sealed class MojangPickLoop
             }
         }
 
+        if (!CanContinue()) return;
         if (!ShouldInteract(r.Name))
         {
             // 不可交互（黑名单命中或测试模式）：不拾取，转滚轮分支继续找下一个
+            if (previous is { } batch)
+                _learning.ObserveBatch(batch, now, foundRectArea.Y, null, r);
             LogBlocked(r);
-            HandleScroll(content, foundRectArea, scale);
+            HandleScroll(content, foundRectArea, scale, r);
             return;
         }
 
-        if (repeatFInterval > 0)
-        {
-            RepeatF(r, content, foundRectArea, scale, assets, repeatFInterval);
-        }
-        else
-        {
-            Interact(r.Name, r.ItemName, assets);
-        }
+        // 同一帧先扫描到第一条未知或拒绝项。连点为 0 时只按当前行，不向下预扫。
+        int scanCount = repeatFInterval > 0
+            ? Math.Min(MaxScanCount, (ListBottomMinusItem - foundRectArea.Y) / ItemStepY)
+            : 0;
+        var plan = MojangPickBatch.Plan(r, foundRectArea.Y, scanCount, ReadRow, ShouldInteract);
 
-        Thread.Sleep(config.InteractionDelay);
-    }
-
-    /// <summary>
-    /// 连点 F：从当前行开始（含当前）连续 n 个都需要交互时，间隔连点 n 次 F。
-    /// 每次按 F 对应列表中的不同物品，日志按各自物品名输出。
-    /// </summary>
-    private void RepeatF(MojangMatchResult r, CaptureContent content, Region foundRectArea, double scale, AutoPickAssets assets, int repeatFInterval)
-    {
-        var scanCount = Math.Min(MaxScanCount, (ListBottomMinusItem - foundRectArea.Y) / ItemStepY);
-        var items = new List<(string Name, string ItemName)> { (r.Name, r.ItemName) }; // 当前行
-        for (var k = 1; k <= scanCount; k++)
+        MojangMatchResult? ReadRow(int k)
         {
             using var region = new Region(foundRectArea.X, foundRectArea.Y + ItemStepY * k, foundRectArea.Width, foundRectArea.Height);
-            var m = MojangMatch.Instance.Match(content.CaptureRectArea.SrcMat, region, scale);
-            if (m is not { } mr || !ShouldInteract(mr.Name))
-            {
-                break; // 遇到不需要交互的行（识别不到或黑名单），停止计数
-            }
-
-            items.Add((mr.Name, mr.ItemName)); // 连续需要交互
+            return MojangMatch.Instance.Match(content.CaptureRectArea.SrcMat, region, scale);
         }
 
-        if (items.Count >= 2 && LogLevel >= 1)
+        if (!CanContinue()) return;
+        if (previous is { } sent)
+            _learning.ObserveBatch(sent, now, foundRectArea.Y, plan, null);
+
+        // 本批从首键到末键共用同一间隔。交互后等待只在末键后执行一次。
+        var delays = _learning.Active
+            ? _learning.SelectDelays(plan, plan.Rows.Count == 1 && HasScrollIcon(content.CaptureRectArea))
+            : new MojangPickLearning.KeyDelays(config.InteractionDelay, repeatFInterval);
+        repeatFInterval = delays.Repeat;
+        int afterDelay = delays.After;
+        if (_learning.Active)
         {
-            _logger.LogInformation("启用连点拾取，连点{N}次，间隔{Interval}毫秒", items.Count, repeatFInterval);
+            if (LogLevel >= 2)
+            {
+                _logger.LogInformation("莫版学习批次 档位={Level} 首行={First} 数量={Count} 交互={Delay:F1}ms 连点={Repeat}ms 滚后={Wheel}ms 连点样本={Samples}",
+                    config.MojangLearningLevel, r.Name, plan.Rows.Count, afterDelay,
+                    repeatFInterval, _learning.Timing.WheelMs, _learning.Timing.Repeats);
+            }
+        }
+        if (plan.Rows.Count >= 2 && LogLevel >= 1)
+        {
+            _logger.LogInformation("启用连点拾取，连点{N}次，间隔{Interval}毫秒", plan.Rows.Count, repeatFInterval);
         }
 
-        for (var i = 0; i < items.Count; i++)
+        // 单按试交互后等待，两按试唯一的键间等待。只计时，不插入额外等待或截图。
+        long trialWait = -1;
+        bool Wait(int ms)
         {
-            Interact(items[i].Name, items[i].ItemName, assets);
-            if (i < items.Count - 1)
-            {
-                Thread.Sleep(repeatFInterval);
-            }
+            if (delays.Reference == 0 || trialWait >= 0) return WaitWhileCurrent(ms);
+            long start = MojangPickLearning.NowMs;
+            bool ok = WaitWhileCurrent(ms);
+            trialWait = MojangPickLearning.NowMs - start;
+            return ok;
+        }
+        if (!plan.Send(repeatFInterval, afterDelay, row => Interact(row.Name, row.ItemName, assets),
+                Wait, out long lastReturn, out long longestGap))
+        {
+            ResetObservation();
+            return;
+        }
+
+        if (_learning.Active) _learning.Completed(plan, lastReturn, longestGap, delays, trialWait);
+    }
+
+    private void EndPrompt(long now)
+    {
+        var old = _learning.Timing;
+        _learning.EndPrompt(now);
+        var state = _learning.Timing;
+        if (!ReferenceEquals(old, state) && LogLevel >= 2)
+        {
+            _logger.LogInformation("莫版回顶 及时轮={Timely} 失败轮={Failed} 滚后={Wheel}ms",
+                state.TimelyRounds, state.FailedRounds, state.WheelMs);
         }
     }
 
     /// <summary>
     /// 滚轮分支：检测滚轮图标并决定滚动策略。
     /// </summary>
-    private void HandleScroll(CaptureContent content, Region foundRectArea, double scale)
+    private void HandleScroll(CaptureContent content, Region foundRectArea, double scale, MojangMatchResult? current = null)
     {
         if (!HasScrollIcon(content.CaptureRectArea))
         {
@@ -345,13 +596,22 @@ public sealed class MojangPickLoop
         // 有滚轮图标：向下检测 k 个位置，找需要交互的物品
         if (foundRectArea.Y + ItemStepY > ListBottomMinusItem)
         {
-            // 已在底部（k=1 就超出范围）：滚一次，游戏机制会回到顶部
-            ScrollTimes(1);
+            // 超出原滚动扫描范围时仍保持向下滚一次。学习时另核实 Y=595 之下是否还有第五行。
+            MojangMatchResult? belowRow = null;
+            if (_learning.Active && current.HasValue && MojangPickLearning.AmbiguousBottom(foundRectArea.Y))
+            {
+                using var below = new Region(foundRectArea.X, foundRectArea.Y + ItemStepY, foundRectArea.Width, foundRectArea.Height);
+                belowRow = MojangMatch.Instance.Match(content.CaptureRectArea.SrcMat, below, scale, cacheUnknownRoi: false);
+            }
+            ScrollTimes(1, MojangPickLearning.BottomAnchor(foundRectArea.Y, belowRow.HasValue), current,
+                nextBottom: belowRow, nextY: foundRectArea.Y + ItemStepY);
             return;
         }
 
         var scanCount = Math.Min(MaxScanCount, (ListBottomMinusItem - foundRectArea.Y) / ItemStepY);
         var hitIndex = -1;
+        bool hasRowBelow = false;
+        MojangMatchResult? nextBottom = null;
         for (var k = 1; k <= scanCount; k++)
         {
             using var region = new Region(foundRectArea.X, foundRectArea.Y + ItemStepY * k, foundRectArea.Width, foundRectArea.Height);
@@ -362,6 +622,8 @@ public sealed class MojangPickLoop
                 continue;
             }
 
+            hasRowBelow = true;
+            if (k == 1 && current.HasValue) nextBottom = mr;
             if (TaskContext.Instance().Config.AutoPickConfig.TestModeEnabled || LogLevel >= 2)
             {
                 LogDetail(mr);
@@ -384,11 +646,13 @@ public sealed class MojangPickLoop
         var upCount = ScanUpward(content, foundRectArea, scale);
         if (upCount > 0)
         {
-            ScrollTimesUp(upCount);
+            ScrollTimes(upCount, up: true);
             return;
         }
 
-        ScrollTimes(Math.Max(1, scanCount - 1)); // 都不是：至少滚一次
+        // 两行列表的末行仍在扫描范围内，只有向下、向上都未发现可拾取项时才尝试回顶。
+        ScrollTimes(Math.Max(1, scanCount - 1), MojangPickLearning.BottomAnchor(foundRectArea.Y, hasRowBelow), current,
+            nextBottom: nextBottom, nextY: foundRectArea.Y + ItemStepY);
     }
 
     /// <summary>
@@ -429,61 +693,47 @@ public sealed class MojangPickLoop
     /// <summary>
     /// 滚动。滚动间隔为 0 时每轮最多滚动一次；否则连续滚动 times 次并间隔等待。
     /// </summary>
-    private void ScrollTimes(int times)
+    private void ScrollTimes(int times, int bottomY = 0, MojangMatchResult? bottomRow = null, bool up = false,
+        MojangMatchResult? nextBottom = null, int nextY = 0, bool trial = false, bool noPrompt = false)
     {
-        var config = TaskContext.Instance().Config.AutoPickConfig;
-
-        var actualTimes = config.ScrollInterval > 0 ? times : 1;
-        for (var i = 0; i < actualTimes; i++)
+        var config = _scope.Config;
+        int delta = up ? _scope.Distance : -_scope.Distance;
+        int actualTimes = config.ScrollInterval > 0 ? times : 1;
+        long started = 0, end = 0;
+        for (int i = 0; i < actualTimes; i++)
         {
-            ScrollDownOnce(config.ScrollDistance);
+            if (!CanContinue()) return;
+            if (i == 0) started = MojangPickLearning.NowMs;
+            ScrollOnce(delta);
+            // 每格送达后立即登记，格间取消也保留已发送部分的等待。只约束下一轮，不改变本批步间隔。
+            end = MojangPickLearning.NowMs;
+            _wheelWait.Start(end, config, _learning);
             if (i < actualTimes - 1)
             {
-                Thread.Sleep(config.ScrollInterval);
+                if (!WaitWhileCurrent(config.ScrollInterval)) return;
             }
         }
 
-        Thread.Sleep(config.ScrollAfterInterval);
-    }
-
-    /// <summary>
-    /// 向上滚动。滚动间隔为 0 时每轮最多滚动一次；否则连续滚动 times 次并间隔等待。
-    /// </summary>
-    private void ScrollTimesUp(int times)
-    {
-        var config = TaskContext.Instance().Config.AutoPickConfig;
-
-        var actualTimes = config.ScrollInterval > 0 ? times : 1;
-        for (var i = 0; i < actualTimes; i++)
+        // 手动档和学习档都允许调度器继续为其他功能采图。中断的滚动批次不参与学习。
+        if (!_learning.Active || noPrompt) return;
+        if (!CanContinue())
         {
-            ScrollUpOnce(config.ScrollDistance);
-            if (i < actualTimes - 1)
-            {
-                Thread.Sleep(config.ScrollInterval);
-            }
+            ResetObservation();
+            return;
         }
-
-        Thread.Sleep(config.ScrollAfterInterval);
-    }
-
-    /// <summary>
-    /// 向下滚动一次。ScrollDistance 为滚轮 delta 单位（Windows WHEEL_DELTA 语义），
-    /// 直接写入 mouseData，向下为负值。
-    /// </summary>
-    private static void ScrollDownOnce(int delta)
-    {
-        var inputList = new InputBuilder().AddMouseVerticalWheelScroll(-delta).ToArray();
-        var sent = User32.SendInput((uint)inputList.Length, inputList, Marshal.SizeOf(typeof(User32.INPUT)));
-        if (sent != (uint)inputList.Length)
+        bool oneDown = !up && actualTimes == 1 && delta == -120;
+        _learning.Scrolled(started, end, bottomY, bottomRow, oneDown && bottomY > 0, trial);
+        if (oneDown && _scope.Confirm == 0 && nextBottom is { } row && !ShouldInteract(row.Name))
+            _learning.ExpectBottom(nextY, row, end);
+        if (LogLevel >= 2 && bottomY > 0)
         {
-            throw new Exception("模拟滚轮消息发送失败");
+            _logger.LogInformation("莫版底部下滚 当前={Current} Y={Y} 前滚间隔={Gap}ms 滚后={Wheel}ms",
+                bottomRow?.Name, bottomY, _learning.LastGapMs, _learning.Timing.WheelMs);
         }
     }
 
-    /// <summary>
-    /// 向上滚动一次。滚轮向上为正值。
-    /// </summary>
-    private static void ScrollUpOnce(int delta)
+    /// <summary>仅限已核实的本机前台，保留滚轮原始 delta 单位和自定义距离。</summary>
+    private static void ScrollOnce(int delta)
     {
         var inputList = new InputBuilder().AddMouseVerticalWheelScroll(delta).ToArray();
         var sent = User32.SendInput((uint)inputList.Length, inputList, Marshal.SizeOf(typeof(User32.INPUT)));
@@ -496,13 +746,17 @@ public sealed class MojangPickLoop
     /// <summary>
     /// 交互（按 F）。
     /// </summary>
-    private void Interact(string name, string itemName, AutoPickAssets assets)
+    private (long Start, long End)? Interact(string name, string itemName, AutoPickAssets assets)
     {
+        if (!CanContinue() || !ShouldInteract(name)) return null;
+        long started = MojangPickLearning.NowMs;
+        _scope.Runtime!.Input.Foreground.Keyboard.KeyPress(assets.PickVk);
+        long sentAt = MojangPickLearning.NowMs;
         _logger.LogInformation("交互或拾取：{Name}", name);
         // 记录拾取历史（背包名 + 交互名 + 时间戳），供 JS 侧 dispatcher.getPickRecords() 获取及满背包自动黑名单使用；
         // 背包名与交互名可能不一致（如 交互名"黄金蟹" 对应 背包名"螃蟹"），满背包提示显示的是背包名
         AutoPickRecordStore.Record(string.IsNullOrEmpty(itemName) ? name : itemName, name);
-        InputHub.Foreground.Keyboard.KeyPress(assets.PickVk);
+        return (started, sentAt);
     }
 
     /// <summary>
@@ -704,6 +958,7 @@ public sealed class MojangPickLoop
     private static bool HasScrollIcon(ImageRegion captureRectArea)
     {
         var mat = captureRectArea.SrcMat;
+        if (mat.Cols <= 1062 || mat.Rows <= 554) return false;
         var color1 = mat.At<Vec3b>(537, 1062);
         var color2 = mat.At<Vec3b>(524, 1062);
         var color3 = mat.At<Vec3b>(554, 1062);

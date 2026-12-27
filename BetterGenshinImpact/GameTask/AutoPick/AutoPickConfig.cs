@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.Text.Json.Serialization;
+using System.Threading;
 
 namespace BetterGenshinImpact.GameTask.AutoPick
 {
@@ -99,10 +100,14 @@ namespace BetterGenshinImpact.GameTask.AutoPick
         /// </summary>
         [ObservableProperty] private int _confirmInterval = 0;
 
-        /// <summary>
-        /// 单次滚动距离（滚轮 delta 单位）
-        /// </summary>
-        [ObservableProperty] private int _scrollDistance = 120;
+        private int _scrollDistance = 120;
+
+        /// <summary>单次滚动距离（滚轮 delta 单位）。读取旧配置或手动设置时统一限制最小值。</summary>
+        public int ScrollDistance
+        {
+            get => _scrollDistance;
+            set => SetProperty(ref _scrollDistance, Math.Max(20, value));
+        }
 
         /// <summary>
         /// 滚动间隔（毫秒，0 表示每轮最多滚动一次）
@@ -113,6 +118,36 @@ namespace BetterGenshinImpact.GameTask.AutoPick
         /// 滚轮后间隔（滚轮后额外等待毫秒）
         /// </summary>
         [ObservableProperty] private int _scrollAfterInterval = 160;
+
+        /// <summary>0 保持手动配置，1 至 5 只改变学习速度。</summary>
+        [ObservableProperty] private int _mojangLearningLevel;
+
+        private MojangLearningState _mojangLearning = new();
+
+        // 每次替换整个不可变快照。清除后不能再用旧一帧的结果回写。
+        [JsonInclude]
+        public MojangLearningState MojangLearning
+        {
+            get => Volatile.Read(ref _mojangLearning);
+            private set => _mojangLearning = value ?? new();
+        }
+
+        internal bool PublishLearning(MojangLearningState original, MojangLearningState next)
+        {
+            if (!ReferenceEquals(Interlocked.CompareExchange(ref _mojangLearning, next, original), original))
+            {
+                return false;
+            }
+
+            OnPropertyChanged(nameof(MojangLearning));
+            return true;
+        }
+
+        public void ClearMojangLearning()
+        {
+            Interlocked.Exchange(ref _mojangLearning, new());
+            OnPropertyChanged(nameof(MojangLearning));
+        }
 
         /// <summary>
         /// 自动拾取名单模式
@@ -149,14 +184,13 @@ namespace BetterGenshinImpact.GameTask.AutoPick
                 return false;
             }
 
+            // 缺失字段已有初始化值。保留合法的间隔、关闭项和阈值，负数不能作为等待时长。
             var defaults = new AutoPickConfig();
-            InteractionDelay = defaults.InteractionDelay;
-            RepeatFInterval = defaults.RepeatFInterval;
-            ConfirmInterval = defaults.ConfirmInterval;
-            ScrollDistance = defaults.ScrollDistance;
-            ScrollInterval = defaults.ScrollInterval;
-            ScrollAfterInterval = defaults.ScrollAfterInterval;
-            MojangMatchThreshold = defaults.MojangMatchThreshold;
+            if (InteractionDelay < 0) InteractionDelay = defaults.InteractionDelay;
+            if (RepeatFInterval < 0) RepeatFInterval = defaults.RepeatFInterval;
+            if (ConfirmInterval < 0) ConfirmInterval = defaults.ConfirmInterval;
+            if (ScrollInterval < 0) ScrollInterval = defaults.ScrollInterval;
+            if (ScrollAfterInterval < 0) ScrollAfterInterval = defaults.ScrollAfterInterval;
             MojangPickDefaultsMigrated = true;
             return true;
         }

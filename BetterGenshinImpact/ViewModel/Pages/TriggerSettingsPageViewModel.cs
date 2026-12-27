@@ -118,6 +118,12 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     }
 
     [RelayCommand]
+    private void ClearMojangLearning()
+    {
+        Config.AutoPickConfig.ClearMojangLearning();
+    }
+
+    [RelayCommand]
     private void OnOpenMojangBlackListConfig()
     {
         var window = new MojangBlackListConfigWindow

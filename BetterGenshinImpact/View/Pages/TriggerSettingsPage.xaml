@@ -21,6 +21,14 @@
        mc:Ignorable="d">
 
     <Page.Resources>
+        <Style x:Key="MojangManualTimingStyle" TargetType="Grid">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Config.AutoPickConfig.MojangLearningLevel}" Value="0">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="AutoPickModeCardStyle" TargetType="{x:Type RadioButton}">
             <Setter Property="MinHeight" Value="112" />
             <Setter Property="Padding" Value="16" />
@@ -413,6 +421,40 @@
                                      Margin="0,0,24,0"
                                      IsChecked="{Binding Config.AutoPickConfig.MojangMatchEnabled, Mode=TwoWay}" />
                 </Grid>
+                <Grid Margin="16" IsEnabled="{Binding Config.AutoPickConfig.MojangMatchEnabled}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,12,0">
+                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 莫版拾取学习强度}" />
+                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 0 使用手动设置。1 至 5 档逐渐加快学习。一次识别后连续按键，按单按换行、批后列表和整轮回顶情况调整。短间隔经多次试用确认后才采用，保留手动值。}"
+                                      TextWrapping="Wrap" />
+                        <WrapPanel Margin="0,6,0,0">
+                            <TextBlock Text="{i18n:T 换行样本}" />
+                            <TextBlock Margin="6,0,12,0" Text="{Binding Config.AutoPickConfig.MojangLearning.DisplayedSwitches}" />
+                            <TextBlock Text="{i18n:T 连按批次样本}" />
+                            <TextBlock Margin="6,0,12,0" Text="{Binding Config.AutoPickConfig.MojangLearning.DisplayedRepeats}" />
+                            <TextBlock Text="{i18n:T 及时回顶轮数}" />
+                            <TextBlock Margin="6,0,12,0" Text="{Binding Config.AutoPickConfig.MojangLearning.TimelyRounds}" />
+                            <TextBlock Text="{i18n:T 回顶失败轮数}" />
+                            <TextBlock Margin="6,0,0,0" Text="{Binding Config.AutoPickConfig.MojangLearning.FailedRounds}" />
+                        </WrapPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Slider Width="150" Minimum="0" Maximum="5" TickFrequency="1"
+                                    IsSnapToTickEnabled="True" TickPlacement="BottomRight"
+                                    SmallChange="1" LargeChange="1"
+                                    Value="{Binding Config.AutoPickConfig.MojangLearningLevel, Mode=TwoWay}" />
+                            <TextBlock Width="24" Margin="10,0,0,0" VerticalAlignment="Center"
+                                       Text="{Binding Config.AutoPickConfig.MojangLearningLevel}" />
+                        </StackPanel>
+                        <ui:Button Margin="0,6,8,0" HorizontalAlignment="Right"
+                                   Content="{i18n:T 清除学习数据}" Command="{Binding ClearMojangLearningCommand}" />
+                    </StackPanel>
+                </Grid>
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -463,7 +505,7 @@
                                 Margin="0,0,8,0"
                                 Text="{Binding Config.AutoPickConfig.AutoScreenshotStreak, Mode=TwoWay}" />
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16" Style="{StaticResource MojangManualTimingStyle}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -488,7 +530,7 @@
                                 Margin="0,0,8,0"
                                 Text="{Binding Config.AutoPickConfig.InteractionDelay, Mode=TwoWay}" />
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16" Style="{StaticResource MojangManualTimingStyle}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -555,7 +597,7 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="向下滚动一次的距离"
+                                  Text="{i18n:T 向下滚动一次的距离，最小为 20}"
                                   TextWrapping="Wrap" />
                     <ui:TextBox Grid.Row="0"
                                 Grid.RowSpan="2"
@@ -588,7 +630,7 @@
                                 Margin="0,0,8,0"
                                 Text="{Binding Config.AutoPickConfig.ScrollInterval, Mode=TwoWay}" />
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16" Style="{StaticResource MojangManualTimingStyle}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
