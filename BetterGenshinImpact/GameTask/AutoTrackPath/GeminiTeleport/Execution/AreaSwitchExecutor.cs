@@ -97,6 +97,7 @@ internal sealed class AreaSwitchExecutor
     {
         bool isMoonCanon = IsMoonCanonArea(areaName);
         bool usedMondstadtSpringboard = false;
+        long switchStart = Stopwatch.GetTimestamp();
         await OpenAreaDrawerAsync();
         var hit = await FindDrawerAreaAsync(areaName, resetIfAlreadySelected && isMoonCanon);
         if (hit.Springboard is Rect mondstadt)
@@ -177,6 +178,11 @@ internal sealed class AreaSwitchExecutor
                 prev, zoomAfter);
         }
 
+        if (!usedMondstadtSpringboard && !isMoonCanon)
+        {
+            _runtime.Calibration.RecordSwitch(switchKind, Stopwatch.GetElapsedTime(switchStart, clickDownTick).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(clickDownTick).TotalMilliseconds);
+        }
         _logger.LogInformation("切换到区域：{Country}", areaName);
         probe?.RecordSwitchArea();
 

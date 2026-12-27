@@ -100,7 +100,7 @@ internal sealed class MapZoomExecutor
         int estNotches = (int)Math.Round(delta / Math.Max(0.02, CurrentWheelZoomPerNotch));
         if (_settings.EnableWheelZoom && delta <= _settings.WheelZoomMaxDelta && estNotches <= MaxWheelNotchesSingleShot)
         {
-            double afterWheel = await AdjustByWheelAsync(currentZoom, targetZoom, measureZoom, probe);
+            double afterWheel = await AdjustByWheelAsync(currentZoom, targetZoom, measureZoom, probe, maxAllowedZoom);
             double remaining = Math.Abs(afterWheel - targetZoom);
             if (IsZoomAtTarget(afterWheel, targetZoom, Math.Max(_tpConfig.PrecisionThreshold, 0.12d), maxAllowedZoom))
             {
@@ -110,7 +110,7 @@ internal sealed class MapZoomExecutor
             // 仍未到位（如误差偏大或需要继续微调）
             if (remaining <= _settings.WheelZoomMaxDelta && Math.Abs(afterWheel - currentZoom) >= 0.03d)
             {
-                afterWheel = await AdjustByWheelAsync(afterWheel, targetZoom, measureZoom, probe);
+                afterWheel = await AdjustByWheelAsync(afterWheel, targetZoom, measureZoom, probe, maxAllowedZoom);
                 if (IsZoomAtTarget(afterWheel, targetZoom, Math.Max(_tpConfig.PrecisionThreshold, 0.12d), maxAllowedZoom))
                 {
                     return afterWheel;
@@ -128,8 +128,10 @@ internal sealed class MapZoomExecutor
         double currentZoom,
         double targetZoom,
         Func<double> measureZoom,
-        TeleportProbeSession? probe)
+        TeleportProbeSession? probe,
+        double? maxAllowedZoom)
     {
+        long startTick = Stopwatch.GetTimestamp();
         // 光标置于地图安全中心再滚动
         MoveTo1080P(960, 540);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelPreScrollDelayMs, _ct);
@@ -156,6 +158,10 @@ internal sealed class MapZoomExecutor
 
         if (actualDelta * (targetZoom - currentZoom) > 0 && Math.Abs(actualDelta) >= 0.03d)
         {
+            if (IsZoomAtTarget(afterZoom, targetZoom, Math.Max(_tpConfig.PrecisionThreshold, 0.12d), maxAllowedZoom))
+            {
+                _runtime.Calibration.RecordWheel(Stopwatch.GetElapsedTime(startTick).TotalMilliseconds, notches);
+            }
             double measuredPerNotch = Math.Clamp(Math.Abs(actualDelta) / notches, 0.02d, 0.25d);
             lock (CalibLock)
             {
@@ -193,6 +199,7 @@ internal sealed class MapZoomExecutor
         double afterZoom;
         for (int attempt = 0; ; attempt++)
         {
+            long startTick = Stopwatch.GetTimestamp();
             double initialY = _tpConfig.ZoomStartY + (_tpConfig.ZoomEndY - _tpConfig.ZoomStartY) * (currentZoom - 1.0d) / 5.0d;
             double zoomDelta = Math.Abs(currentZoom - targetZoom);
             bool hasSampleBefore = TryCaptureSliderCanvasSamples(sampleBefore);
@@ -225,6 +232,10 @@ internal sealed class MapZoomExecutor
             if (settled && sampledZoom is double settledZoom)
             {
                 afterZoom = settledZoom;
+                if ((afterZoom - currentZoom) * (targetZoom - currentZoom) > 0 && Math.Abs(afterZoom - currentZoom) >= 0.03d)
+                {
+                    _runtime.Calibration.RecordSlider(Stopwatch.GetElapsedTime(startTick).TotalMilliseconds, moveCursorToCenterAfter);
+                }
                 break;
             }
 

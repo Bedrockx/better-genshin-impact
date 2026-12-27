@@ -72,6 +72,7 @@ internal sealed class GeminiTpTask
 
     private readonly GeminiRuntime _runtime;
     private readonly TpConfig _tpConfig;
+    private readonly GeminiTeleportConfig _calibrationConfig;
     private readonly GeminiTeleportSettings _settings;
     private readonly ILogger _logger;
     private readonly CancellationToken _ct;
@@ -101,6 +102,7 @@ internal sealed class GeminiTpTask
         NavigationPositionCache.InvalidateIfRuntimeChanged(_runtime.Binding);
         var config = TaskContext.Instance().Config;
         _tpConfig = config.TpConfig;
+        _calibrationConfig = _tpConfig.Gemini;
         _settings = new GeminiTeleportSettings(_tpConfig);
         _delays = _settings.CreateDelayProfile();
         _logger = TaskControl.Logger;
@@ -243,6 +245,7 @@ internal sealed class GeminiTpTask
             : 10_000d;
 
         var probe = new TeleportProbeSession(_logger, mapName, _settings.DebugProbeMode);
+        _runtime.Calibration.BeginAttempt(_delays);
 
         try
         {
@@ -986,6 +989,10 @@ internal sealed class GeminiTpTask
                         return null;
                     }
                 });
+            if (!_ct.IsCancellationRequested && !RunnerContext.Instance.IsSuspend && ReferenceEquals(_tpConfig.Gemini, _calibrationConfig))
+            {
+                _runtime.Calibration.Publish(_calibrationConfig, _settings.ResetVersion);
+            }
             probe.CompleteAndLog(success: true);
             return (x, y);
         }
@@ -1841,6 +1848,7 @@ internal sealed class GeminiTpTask
             var sw = Stopwatch.StartNew();
             if (TryLocateFast(mapName, frame, measuredZoom, queries) is { } hit)
             {
+                _runtime.Calibration.RecordLocalLocate(sw.Elapsed.TotalMilliseconds);
                 trace.Add($"{hit.Source}:hit({sw.ElapsedMilliseconds}ms)");
                 return (hit.Center, hit.WorldRect, hit.Source);
             }
@@ -1867,6 +1875,7 @@ internal sealed class GeminiTpTask
                         updateOcclusions: updateOcclusions, frame: frame, queryCache: queries);
                     if (pNav is Point2f hitNav)
                     {
+                        _runtime.Calibration.RecordLocalLocate(sw.Elapsed.TotalMilliseconds);
                         trace.Add($"NavPrior:hit({sw.ElapsedMilliseconds}ms)");
                         return (hitNav, navRect, "L2_BigMapLocal_NavPrior");
                     }
@@ -1882,6 +1891,7 @@ internal sealed class GeminiTpTask
                 if (TryLocateCenterLocal(mapName, areaCenter, areaPriorRadius, zoomForLocal, out var areaRect, out string areaReason,
                         updateOcclusions: updateOcclusions, frame: frame, queryCache: queries, allowOneNnFallback: frame is not null) is Point2f hitArea)
                 {
+                    _runtime.Calibration.RecordLocalLocate(sw.Elapsed.TotalMilliseconds);
                     trace.Add($"AreaPrior(r={areaPriorRadius:0}):hit({sw.ElapsedMilliseconds}ms)");
                     return (hitArea, areaRect, "L2_BigMapLocal_AreaPrior");
                 }
@@ -1900,6 +1910,7 @@ internal sealed class GeminiTpTask
                 updateOcclusions: updateOcclusions, frame: frame, queryCache: queries, allowOneNnFallback: frame is not null);
             if (pTarget is Point2f hitTarget)
             {
+                _runtime.Calibration.RecordLocalLocate(swTarget.Elapsed.TotalMilliseconds);
                 trace.Add($"Target(r=500):hit({swTarget.ElapsedMilliseconds}ms)");
                 return (hitTarget, targetRect, "L2_BigMapLocal_Target");
             }
@@ -2100,6 +2111,7 @@ internal sealed class GeminiTpTask
         DynamicBigMapOcclusions? occlusions = null;
         bool inMapUi = false;
         bool usedLocal = false;
+        bool retried = false;
         bool isTeyvat = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
         const int maxAttempts = 2;
         const int waitMs = 40;
@@ -2125,7 +2137,8 @@ internal sealed class GeminiTpTask
                     {
                         _logger.LogDebug("[GeminiLocate] pos={Source} (drag)", hit.Source);
                         return new DragLocateResult(true, hit.Center, UsedDeadReckon: false,
-                            VerifiedRect: hit.WorldRect, Occlusions: occlusions, UsedWarm: hit.UsedWarm, UsedLandmarks: !hit.UsedWarm);
+                            VerifiedRect: hit.WorldRect, Occlusions: occlusions, UsedWarm: hit.UsedWarm, UsedLandmarks: !hit.UsedWarm,
+                            Retried: retried);
                     }
 
                     var scene = MapManager.GetMap(mapName, _mapMatchingMethod);
@@ -2156,7 +2169,8 @@ internal sealed class GeminiTpTask
                                         _logger.LogDebug("[GeminiRect] source={Source} zoom={Zoom:0.00} ms={Ms:0} (drag)",
                                             usedWarm ? "warm_full" : "local", currentZoom, Stopwatch.GetElapsedTime(rectStart).TotalMilliseconds);
                                         return new DragLocateResult(true, rectCenter, UsedDeadReckon: false,
-                                            VerifiedRect: rectGenshin, Occlusions: occlusions, UsedWarm: usedWarm, UsedLocal: !usedWarm);
+                                            VerifiedRect: rectGenshin, Occlusions: occlusions, UsedWarm: usedWarm, UsedLocal: !usedWarm,
+                                            Retried: retried);
                                     }
                                 }
                             }
@@ -2229,6 +2243,7 @@ internal sealed class GeminiTpTask
 
             if (attempt + 1 < maxAttempts)
             {
+                retried = true;
                 _ct.WaitHandle.WaitOne(waitMs);
                 _ct.ThrowIfCancellationRequested();
             }
@@ -2271,7 +2286,8 @@ internal sealed class GeminiTpTask
             return new DragLocateResult(false, default, false, Occlusions: occlusions);
         }
 
-        return new DragLocateResult(true, genshin.Value, UsedDeadReckon: false, Occlusions: occlusions, UsedLocal: usedLocal);
+        return new DragLocateResult(true, genshin.Value, UsedDeadReckon: false, Occlusions: occlusions, UsedLocal: usedLocal,
+            Retried: retried);
     }
 
     private Point2f? TryLocateCenterLocal(
@@ -2548,6 +2564,10 @@ internal sealed class GeminiTpTask
 
             occlusions = BigMapDynamicOcclusionDetector.DetectFrame(ra.SrcMat);
             var rect = LocateWorldRect(ra, mapName, zoom.Value, priorCenter, out string source);
+            if (rect != default && source != "full")
+            {
+                _runtime.Calibration.RecordLocalLocate(Stopwatch.GetElapsedTime(rectStart).TotalMilliseconds);
+            }
             _logger.LogDebug("[GeminiRect] source={Source} zoom={Zoom:0.00} ms={Ms:0} (quick)",
                 source, zoom, Stopwatch.GetElapsedTime(rectStart).TotalMilliseconds);
             return rect;
@@ -2605,9 +2625,11 @@ internal sealed class GeminiTpTask
         bool layerSwitchedOnce = false;
         bool zoomChangedForRecover = false;
         double savedZoomLevel = 0;
+        int attempt = 0;
 
         NewRetry.Do(() =>
         {
+            attempt++;
             _ct.ThrowIfCancellationRequested();
             using var ra = _runtime.CaptureToRectArea();
             using var scaleBtn = ra.Find(_assets.MapScaleButtonRo);
@@ -2636,6 +2658,10 @@ internal sealed class GeminiTpTask
             {
                 frameOcclusions = BigMapDynamicOcclusionDetector.DetectFrame(ra.SrcMat);
                 double elapsedMs = rectSw.Elapsed.TotalMilliseconds;
+                if (attempt == 1 && source != "full")
+                {
+                    _runtime.Calibration.RecordLocalLocate(elapsedMs);
+                }
                 if (zoomChangedForRecover)
                 {
                     _logger.LogDebug("[GeminiRect] source={Src} zoom={Z:0.00} ms={Ms:0} (recoverZoom)", source, effectiveZoomCheck, elapsedMs);

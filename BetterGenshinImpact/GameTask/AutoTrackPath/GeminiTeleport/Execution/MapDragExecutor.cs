@@ -28,7 +28,8 @@ internal readonly record struct DragLocateResult(
     DynamicBigMapOcclusions? Occlusions = null,
     bool UsedWarm = false,
     bool UsedLocal = false,
-    bool UsedLandmarks = false);
+    bool UsedLandmarks = false,
+    bool Retried = false);
 
 internal sealed record DragStepOutcome(
     bool Succeeded,
@@ -267,6 +268,9 @@ internal sealed class MapDragExecutor
             }
         }
 
+        long dragStart = Stopwatch.GetTimestamp();
+        double beforeBrakeMs = 0, movingMs = 0, settleMs = 0, locateMs = 0;
+        bool settledOnce = false;
         MoveTo1080P(startPt.X, startPt.Y, realRect);
         await PreciseDelayHelper.DelayAsync(_runtime, preHold, _ct);
 
@@ -308,14 +312,19 @@ internal sealed class MapDragExecutor
                 accRatio = i == steps - 1 ? 1.0 : accRatio + stepWeights[i];
                 double curX = startPt.X + dragDx1080 * accRatio;
                 double curY = startPt.Y + dragDy1080 * accRatio;
+                long moveStart = Stopwatch.GetTimestamp();
                 MoveTo1080P(curX, curY, realRect);
 
                 if (i == 0)
                 {
+                    // 首步保持和中途画面检查是固定开销，不能随拖动距离一起放大。
+                    movingMs += Stopwatch.GetElapsedTime(moveStart).TotalMilliseconds;
                     await PreciseDelayHelper.DelayAsync(_runtime, step0Hold, _ct);
+                    moveStart = Stopwatch.GetTimestamp();
                 }
 
                 await PreciseDelayHelper.DelayAsync(_runtime, stepInterval, _ct);
+                movingMs += Stopwatch.GetElapsedTime(moveStart).TotalMilliseconds;
 
                 if (!midChecked && hasSample && steps > 3 && i >= steps / 2)
                 {
@@ -345,6 +354,7 @@ internal sealed class MapDragExecutor
             if (!blockedByPopup && !midCheckZeroMove)
             {
                 long dragEndTick = Stopwatch.GetTimestamp();
+                beforeBrakeMs = Stopwatch.GetElapsedTime(dragStart, dragEndTick).TotalMilliseconds;
                 bool isLongDrag = dragLenPx > LongDragThresholdPx;
                 bool isHighZoom = IsHighZoomDrag(currentZoom);
                 int dragMinSettleMs = _delays.GetDragMinSettleMs(isLongDrag, isHighZoom);
@@ -360,6 +370,8 @@ internal sealed class MapDragExecutor
                     isUndergroundDarkened: isUndergroundDarkened);
 
                 using var stableFrame = settledFrame;
+                settleMs = Stopwatch.GetElapsedTime(dragEndTick).TotalMilliseconds;
+                settledOnce = settleStatus == DragSettleStatus.Settled;
                 motionDetected = moved && (lowContrast || (hasSettledSamples
                     && DidMapMoveBetweenSamples(sampleBefore, settledSamples, motionThreshold)));
                 if (settleStatus == DragSettleStatus.NoMotion)
@@ -405,6 +417,7 @@ internal sealed class MapDragExecutor
 
                     bool requestRect = !allowDeadReckonNow && (preferRectOnEnd || remAfterPredPx < 1150.0);
 
+                    long locateStart = Stopwatch.GetTimestamp();
                     locateResult = locateCenterWithPrior(
                         mapName,
                         predictedCenter,
@@ -414,6 +427,7 @@ internal sealed class MapDragExecutor
                         allowDeadReckonNow,
                         requestRect,
                         stableFrame);
+                    locateMs = Stopwatch.GetElapsedTime(locateStart).TotalMilliseconds;
 
                     if ((!isUndergroundDarkened || locateResult.Found)
                         && !locateResult.UsedDeadReckon && hasSettledSamples)
@@ -435,6 +449,7 @@ internal sealed class MapDragExecutor
 
                         if (mapMoved)
                         {
+                            settledOnce = false;
                             _logger.LogDebug(
                                 "[GeminiDrag] 定位期间画布仍在移动，等待彻底停稳后重定位");
                             var (_, retryFrame, _, _) = await WaitDragSettleAsync(
@@ -561,6 +576,15 @@ internal sealed class MapDragExecutor
             throw new MapPositionNotRecognizedException(locationStatus == DragLocationStatus.Missing
                 ? "大地图特征点匹配识别位置失败"
                 : $"拖动后定位坐标异常跳跃(dist={jumpFromPred:0}, ratio={ratio:0.00}, cos={cosine:0.00})");
+        }
+
+        if (settledOnce && !locateResult.Retried)
+        {
+            _runtime.Calibration.RecordDrag(beforeBrakeMs, movingMs, settleMs, steps);
+            if (locateResult.UsedLandmarks || locateResult.UsedWarm || locateResult.UsedLocal)
+            {
+                _runtime.Calibration.RecordLocalLocate(locateMs);
+            }
         }
 
         // 8. 正常有效移动：分地图与缩放档 EMA 自校准仿射斜率
