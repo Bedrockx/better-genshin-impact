@@ -193,6 +193,48 @@ public class GeminiTeleportTests
     }
 
     [Theory]
+    [InlineData(true, false, "无", false, false)]
+    [InlineData(true, false, "", false, false)]
+    [InlineData(true, false, null, false, false)]
+    [InlineData(true, true, "蒙德", false, false)]
+    [InlineData(true, false, "蒙德", true, true)]
+    [InlineData(false, false, "无", true, false)]
+    [InlineData(false, true, "蒙德", true, false)]
+    [InlineData(false, false, "蒙德", true, true)]
+    public void OnlyGeminiWithoutDispatchSkipsPathPreOpen(
+        bool useGemini, bool fetching, string? country, bool open, bool check)
+    {
+        Assert.Equal((open, check), PathExecutor.GetDispatchMapPlan(useGemini, fetching, country));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, nameof(GeminiTpTask.InitialMapState.Closed), 0)]
+    [InlineData(true, true, false, nameof(GeminiTpTask.InitialMapState.Ready), 0)]
+    [InlineData(false, true, true, nameof(GeminiTpTask.InitialMapState.Ready), 1)]
+    [InlineData(false, true, false, nameof(GeminiTpTask.InitialMapState.SliderTimeout), 1)]
+    public async Task PreOpenedMapWaitsForSliderInsteadOfPressingMapAgain(
+        bool slider, bool mapVisible, bool sliderAppears, string expected, int expectedWaits)
+    {
+        int waits = 0;
+        var state = await GeminiTpTask.ResolveInitialMapAsync(slider, mapVisible, () =>
+        {
+            waits++;
+            return Task.FromResult(sliderAppears);
+        });
+        Assert.Equal(expected, state.ToString());
+        Assert.Equal(expectedWaits, waits);
+    }
+
+    [Fact]
+    public async Task PreOpenedMapWaitPropagatesCancellation()
+    {
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            GeminiTpTask.ResolveInitialMapAsync(false, true, () => Task.FromCanceled<bool>(cancel.Token)));
+    }
+
+    [Theory]
     [InlineData(-600, -400, 1920, 1080)]
     [InlineData(400, 100, 0, 0)]
     [InlineData(-100, -150, 960, 540)]
