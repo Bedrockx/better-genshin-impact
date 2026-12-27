@@ -43,6 +43,14 @@ public partial class TpConfig : ObservableValidator
     [ObservableProperty]
     private bool _useGeminiTeleport = true;
 
+    private GeminiTeleportConfig _gemini = new();
+
+    public GeminiTeleportConfig Gemini
+    {
+        get => _gemini;
+        set => SetProperty(ref _gemini, value ?? new GeminiTeleportConfig());
+    }
+
     partial void OnUseGeminiTeleportChanged(bool value)
     {
         // 启用时就订阅导航消息，首个传送可复用开图前的位置先验。

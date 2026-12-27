@@ -28,7 +28,41 @@ internal sealed record CostModelParams(
     double WheelZoomPerNotch,
     GeminiDelayProfile DelayProfile,
     double DragEfficiencyRatio,
-    double CostSecondarySelectMs = GeminiTeleportSettings.DefaultCostSecondarySelectMs);
+    double CostSecondarySelectMs = GeminiTeleportSettings.DefaultCostSecondarySelectMs)
+{
+    // 规划与实测使用同一套延时修正。持久化权重始终对应默认档，避免更改倍率后重复计入。
+    private static GeminiDelayProfile Default => GeminiDelayProfile.Default;
+
+    internal static double SwitchDelta(GeminiDelayProfile d) =>
+        (d.TeyvatDragReadyAfterClickMs - Default.TeyvatDragReadyAfterClickMs)
+        + (d.AreaDrawerOpenInitialDelayMs - Default.AreaDrawerOpenInitialDelayMs)
+        + (d.AreaDrawerCloseInitialDelayMs - Default.AreaDrawerCloseInitialDelayMs)
+        + 2.0 * ((d.ClickPreDownMs + d.ClickHoldMs) - (Default.ClickPreDownMs + Default.ClickHoldMs));
+
+    internal static double SecondaryDelta(GeminiDelayProfile d) =>
+        (d.OptionListPopupDelayMs - Default.OptionListPopupDelayMs)
+        + ((d.OptionListClickPreDownMs + d.ClickHoldMs) - (Default.OptionListClickPreDownMs + Default.ClickHoldMs));
+
+    internal static double SliderDelta(GeminiDelayProfile d) =>
+        4.0 * (d.OperationStepDelayMs - Default.OperationStepDelayMs)
+        + (d.SliderPostMoveSettleMs - Default.SliderPostMoveSettleMs)
+        + 0.5 * (d.SliderZoomStableTimeoutLongMs - Default.SliderZoomStableTimeoutLongMs);
+
+    internal static double WheelDelta(GeminiDelayProfile d) =>
+        (d.WheelPreScrollDelayMs - Default.WheelPreScrollDelayMs) + (d.WheelSettleMs - Default.WheelSettleMs);
+
+    internal static double WheelStepsMs(GeminiDelayProfile d, int notches) =>
+        notches * (d.WheelNotchIntervalMs + 1.0);
+
+    internal static double DragFixedDelta(GeminiDelayProfile d) =>
+        2.0 * (d.DragPreHoldMs - Default.DragPreHoldMs)
+        + (d.DragStep0HoldMs - Default.DragStep0HoldMs)
+        + (d.DragMinBrakeHoldMs - Default.DragMinBrakeHoldMs);
+
+    internal static double DragDistanceFactor(GeminiDelayProfile d, double steps) =>
+        steps * MapDragExecutor.MoveStepDivisorPx / 100.0
+        * (2.5 * d.DragStepIntervalMs + 5.0) / GeminiTeleportSettings.DefaultCostDragMsPer100Px;
+}
 
 internal sealed record PlanInput(
     string CurrentMapName,
@@ -145,12 +179,7 @@ internal static class TeleportPathPlanner
         var candidates = new List<PlanCandidate>(16);
         var cp = input.CostParams;
         var d = cp.DelayProfile;
-        var def = GeminiDelayProfile.Default;
-        double switchCost = Math.Max(50.0, cp.CostSwitchAreaMs
-            + (d.TeyvatDragReadyAfterClickMs - def.TeyvatDragReadyAfterClickMs)
-            + (d.AreaDrawerOpenInitialDelayMs - def.AreaDrawerOpenInitialDelayMs)
-            + (d.AreaDrawerCloseInitialDelayMs - def.AreaDrawerCloseInitialDelayMs)
-            + 2.0 * ((d.ClickPreDownMs + d.ClickHoldMs) - (def.ClickPreDownMs + def.ClickHoldMs)));
+        double switchCost = Math.Max(50.0, cp.CostSwitchAreaMs + CostModelParams.SwitchDelta(d));
 
         // 跨独立地图：必须切目标独立地图
         if (!string.Equals(input.TargetMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
@@ -185,9 +214,7 @@ internal static class TeleportPathPlanner
         bool canCompeteSecondary = input.CanUseSecondarySelect
                                    && input.SecondarySelectMaxZoom > input.ClickMaxZoom + input.PrecisionThreshold;
         double secondaryExtraMs = canCompeteSecondary
-            ? Math.Max(50.0, cp.CostSecondarySelectMs
-                + (d.OptionListPopupDelayMs - def.OptionListPopupDelayMs)
-                + ((d.OptionListClickPreDownMs + d.ClickHoldMs) - (def.OptionListClickPreDownMs + def.ClickHoldMs)))
+            ? Math.Max(50.0, cp.CostSecondarySelectMs + CostModelParams.SecondaryDelta(d))
             : 0;
 
         if (canCompeteSecondary)
@@ -571,19 +598,12 @@ internal static class TeleportPathPlanner
         }
 
         var d = cp.DelayProfile;
-        var def = GeminiDelayProfile.Default;
-        double dragFixedDelta = 2.0 * (d.DragPreHoldMs - def.DragPreHoldMs)
-            + (d.DragStep0HoldMs - def.DragStep0HoldMs)
-            + (d.DragMinBrakeHoldMs - def.DragMinBrakeHoldMs);
-        double dragFixedMs = Math.Max(40.0, cp.CostDragFixedMs + dragFixedDelta);
-        double slopeScale = cp.CostDragMsPer100Px / GeminiTeleportSettings.DefaultCostDragMsPer100Px;
-        double msPer100Px = (2.5 * d.DragStepIntervalMs + 5.0) * slopeScale;
+        double dragFixedMs = Math.Max(40.0, cp.CostDragFixedMs + CostModelParams.DragFixedDelta(d));
         double effectiveSteps = Math.Clamp(
             avgSegPx / MapDragExecutor.MoveStepDivisorPx,
             3.0,
             MapDragExecutor.MaxMoveSteps);
-        double effectivePxForStepCost = effectiveSteps * MapDragExecutor.MoveStepDivisorPx;
-        double perSegMs = dragFixedMs + (effectivePxForStepCost / 100.0) * msPer100Px;
+        double perSegMs = dragFixedMs + CostModelParams.DragDistanceFactor(d, effectiveSteps) * cp.CostDragMsPer100Px;
         // 拆成多段短拖会产生额外的停稳/定位与回位换手开销；计入段间惩罚使规划器在一步可行时明确倾向单步长拖。
         double multiSegmentPenaltyMs = segments > 1 ? (segments - 1) * (cp.CostLocalLocateMs + 35.0) : 0;
         double lowFeaturePenaltyMs = landingKeyPoints switch
@@ -636,22 +656,16 @@ internal static class TeleportPathPlanner
         }
 
         var d = cp.DelayProfile;
-        var def = GeminiDelayProfile.Default;
         if (cp.EnableWheelZoom && delta <= cp.WheelZoomMaxDelta)
         {
             int notches = Math.Max(1, (int)Math.Round(delta / Math.Max(0.02, cp.WheelZoomPerNotch)));
             if (notches <= MapZoomExecutor.MaxWheelNotchesSingleShot)
             {
-                double wheelBaseMs = Math.Max(20.0, cp.CostZoomWheelBaseMs
-                    + (d.WheelPreScrollDelayMs - def.WheelPreScrollDelayMs)
-                    + (d.WheelSettleMs - def.WheelSettleMs));
-                return wheelBaseMs + notches * (d.WheelNotchIntervalMs + 1.0);
+                double wheelBaseMs = Math.Max(20.0, cp.CostZoomWheelBaseMs + CostModelParams.WheelDelta(d));
+                return wheelBaseMs + CostModelParams.WheelStepsMs(d, notches);
             }
         }
 
-        return Math.Max(30.0, cp.CostZoomSliderBaseMs
-            + 4.0 * (d.OperationStepDelayMs - def.OperationStepDelayMs)
-            + (d.SliderPostMoveSettleMs - def.SliderPostMoveSettleMs)
-            + 0.5 * (d.SliderZoomStableTimeoutLongMs - def.SliderZoomStableTimeoutLongMs));
+        return Math.Max(30.0, cp.CostZoomSliderBaseMs + CostModelParams.SliderDelta(d));
     }
 }

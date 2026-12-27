@@ -18,6 +18,7 @@ internal sealed class GeminiRuntime(CancellationToken ct)
         ?? throw new InvalidOperationException("截图器未初始化");
     internal IGameWindow Window => Binding.Window;
     internal ISystemInfo SystemInfo { get; } = TaskContext.Instance().SystemInfo;
+    internal TeleportCostCalibration Calibration { get; } = new();
     private bool _holdingLeft;
 
     // 解绑只取消这次操作，不能让外层误判为传送超时。截图重试等无参等待也要继承局部取消。
@@ -55,6 +56,7 @@ internal sealed class GeminiRuntime(CancellationToken ct)
         CheckBinding();
         if (RunnerContext.Instance.IsSuspend || WindowNeedsActivation())
         {
+            Calibration.Interrupt();
             // 暂停会释放按键，恢复后必须重新识别地图，不能接着发送原拖动的剩余位移。
             bool interrupted = _holdingLeft;
             if (interrupted)

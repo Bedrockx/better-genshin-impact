@@ -27,9 +27,9 @@ internal sealed class TeleportProbeSession
     private bool _hasSwitchArea;
     private long _actionEndTicks;
 
-    public TeleportProbeSession(ILogger logger, string mapName)
+    public TeleportProbeSession(ILogger logger, string mapName, bool debugProbeMode)
     {
-        _enabled = logger.IsEnabled(LogLevel.Debug);
+        _enabled = debugProbeMode && logger.IsEnabled(LogLevel.Debug);
         _logger = logger;
         _mapName = mapName;
     }

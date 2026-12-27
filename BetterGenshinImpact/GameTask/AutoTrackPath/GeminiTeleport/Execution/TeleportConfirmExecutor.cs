@@ -311,6 +311,7 @@ internal sealed class TeleportConfirmExecutor
 
     private async Task<PointConfirmStatus> TryConfirmAfterClickAsync(GiTpPosition? targetTp, ConfirmAttempt confirm)
     {
+        long clickEnd = Stopwatch.GetTimestamp();
         var (status, optionFrame) = await FastConfirmByFKeyAsync(confirm);
         using var ownedOptionFrame = optionFrame;
         if (status == FastConfirmStatus.Entered)
@@ -331,7 +332,8 @@ internal sealed class TeleportConfirmExecutor
 
         if (status == FastConfirmStatus.OptionListDetected && ownedOptionFrame is not null)
         {
-            return await ClickTpPointFromUiAsync(ownedOptionFrame, targetTp, confirm, scanAttempts: 3, firstFrameMayBeAnimating: true);
+            return await ClickTpPointFromUiAsync(ownedOptionFrame, targetTp, confirm, scanAttempts: 3,
+                firstFrameMayBeAnimating: true, optionStart: clickEnd);
         }
         using (var raCheck = _runtime.CaptureToRectArea())
         {
@@ -430,7 +432,8 @@ internal sealed class TeleportConfirmExecutor
         GiTpPosition? targetTp,
         ConfirmAttempt confirm,
         int scanAttempts,
-        bool firstFrameMayBeAnimating = false)
+        bool firstFrameMayBeAnimating = false,
+        long? optionStart = null)
     {
         OptionCandidate? chosenCandidate = null;
         for (int attempt = 0; attempt < scanAttempts; attempt++)
@@ -438,6 +441,7 @@ internal sealed class TeleportConfirmExecutor
             _ct.ThrowIfCancellationRequested();
             if (attempt > 0)
             {
+                optionStart = null;
                 await PreciseDelayHelper.DelayAsync(_runtime, _delays.OptionListRetryDelayMs, _ct);
             }
 
@@ -492,7 +496,14 @@ internal sealed class TeleportConfirmExecutor
             using var tpBtn = ra.Find(_assets.TeleportButtonRo);
             if (tpBtn.IsExist())
             {
-                return await ConfirmVisibleTeleportButtonAsync(ra, confirm);
+                // 只计列表出现、选中、详情就绪的额外耗时，不含确认键、过渡或加载。
+                long ready = Stopwatch.GetTimestamp();
+                var status = await ConfirmVisibleTeleportButtonAsync(ra, confirm);
+                if (status == PointConfirmStatus.Confirmed && optionStart is long start && reclickCount == 0)
+                {
+                    _runtime.Calibration.RecordSecondary(Stopwatch.GetElapsedTime(start, ready).TotalMilliseconds);
+                }
+                return status;
             }
 
             long elapsedSinceClick = Environment.TickCount64 - lastClickAt;
