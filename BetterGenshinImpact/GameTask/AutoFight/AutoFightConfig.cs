@@ -149,6 +149,12 @@ public partial class AutoFightConfig : ObservableObject
     private bool _pickDropsAfterFightEnabled = false;
 
     /// <summary>
+    /// 地图追踪在路线末尾或传送前的战斗结束后等待摩拉提示。
+    /// </summary>
+    [ObservableProperty]
+    private bool _waitForMoraEnabled = true;
+
+    /// <summary>
     /// 战斗结束后光柱扫描掉落物的持续秒数
     /// </summary>
     [ObservableProperty]
