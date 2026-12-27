@@ -2907,6 +2907,42 @@ internal sealed class GeminiTpTask
         diagnostics.RecordPress(Stopwatch.GetTimestamp());
     }
 
+    internal enum InitialMapState { Closed, Ready, SliderTimeout }
+
+    internal static async Task<InitialMapState> ResolveInitialMapAsync(
+        bool sliderReady, bool mapVisible, Func<Task<bool>> waitForSlider)
+    {
+        if (sliderReady) return InitialMapState.Ready;
+        if (!mapVisible) return InitialMapState.Closed;
+
+        // 旧开图流程可能刚看到设置按钮就返回，此时再按 M 会把已经打开的地图关闭。
+        return await waitForSlider() ? InitialMapState.Ready : InitialMapState.SliderTimeout;
+    }
+
+    private async Task<InitialMapState> InspectInitialMapAsync(
+        int renderToleranceMs, Action<ImageRegion, double?>? onOpened, BigMapOpenDiagnostics diagnostics)
+    {
+        bool sliderReady;
+        bool mapVisible;
+        using (var frame = _runtime.CaptureToRectArea())
+        {
+            sliderReady = TryInspectOpenedMapFrame(frame, onOpened, diagnostics);
+            using var settings = !sliderReady && GeminiVision.HasPixels(frame)
+                ? frame.Find(RecognitionAssets.Get("QuickTeleport", "MapSettingsButton", frame)) : null;
+            mapVisible = sliderReady || settings?.IsExist() == true;
+            diagnostics.InspectInitialFrame(mapVisible);
+        }
+
+        var state = await ResolveInitialMapAsync(sliderReady, mapVisible,
+            () => WaitForBigMapUiOrTimeoutAsync(renderToleranceMs, onOpened, diagnostics));
+        if (!sliderReady && state == InitialMapState.Ready)
+        {
+            _lastBigMapOpenedTick = Stopwatch.GetTimestamp();
+        }
+
+        return state;
+    }
+
     private async Task<bool> TryToOpenBigMapUiAsync(
         int retryCount, string? mapName, BigMapOpenDiagnostics diagnostics, Action<ImageRegion, double?>? onOpened)
     {
@@ -2914,18 +2950,17 @@ internal sealed class GeminiTpTask
         int swallowProbeMs = _delays.SwallowProbeMs;
         int confirmWindowMs = Math.Clamp(swallowProbeMs, 220, 320);
 
-        bool initiallyInBigMap;
-        using (var ra1 = _runtime.CaptureToRectArea())
+        int renderToleranceMs = _delays.GetBigMapRenderToleranceMs(retryCount) + GetExtraBigMapRenderMs(mapName);
+        var initial = await InspectInitialMapAsync(renderToleranceMs, onOpened, diagnostics);
+        if (initial == InitialMapState.SliderTimeout)
         {
-            initiallyInBigMap = diagnostics.InspectInitialFrame(TryInspectOpenedMapFrame(ra1, onOpened, diagnostics));
+            return false;
         }
 
-        if (initiallyInBigMap && await ConfirmOpenedMapIfNeededAsync())
+        if (initial == InitialMapState.Ready && await ConfirmOpenedMapIfNeededAsync())
         {
             return true;
         }
-
-        int renderToleranceMs = _delays.GetBigMapRenderToleranceMs(retryCount) + GetExtraBigMapRenderMs(mapName);
 
         async Task<bool> ConfirmOpenedMapIfNeededAsync() =>
             !diagnostics.NeedsConfirm || await diagnostics.TimeConfirmationAsync(
@@ -3185,13 +3220,17 @@ internal sealed class GeminiTpTask
     {
         _ct.ThrowIfCancellationRequested();
         var diagnostics = new BigMapOpenDiagnostics(_settings.UseFastOpenMap);
-        using (var raInit = _runtime.CaptureToRectArea())
+        int renderWaitMs = _delays.RetryOpenRenderWaitMs + GetExtraBigMapRenderMs(mapName);
+        var initial = await InspectInitialMapAsync(renderWaitMs, onOpened, diagnostics);
+        if (initial == InitialMapState.SliderTimeout)
         {
-            if (diagnostics.InspectInitialFrame(TryInspectOpenedMapFrame(raInit, onOpened, diagnostics)))
-            {
-                diagnostics.Log(_logger, _ct);
-                return;
-            }
+            throw new RetryException("大地图已打开，但等待缩放滑块超时");
+        }
+
+        if (initial == InitialMapState.Ready)
+        {
+            diagnostics.Log(_logger, _ct);
+            return;
         }
 
         _ct.ThrowIfCancellationRequested();
@@ -3206,7 +3245,6 @@ internal sealed class GeminiTpTask
 
         int swallowProbeMs = _delays.SwallowProbeMs;
         int confirmWindowMs = Math.Clamp(swallowProbeMs, 220, 320);
-        int renderWaitMs = _delays.RetryOpenRenderWaitMs + GetExtraBigMapRenderMs(mapName);
         int unknownTryMapDelayMs = _delays.UnknownUiTryMapDelayMs;
         int unknownEscDelayMs = _delays.UnknownUiEscDelayMs;
         double scale = _runtime.SystemInfo.ScaleTo1080PRatio;
@@ -3465,11 +3503,7 @@ internal sealed class GeminiTpTask
         public bool AcceptedFrame { get; set; }
         public bool NeedsConfirm => _sinceLastPressMs is double elapsedMs && NeedsMultiPressConfirm(PressCount, elapsedMs);
 
-        public bool InspectInitialFrame(bool inBigMap)
-        {
-            _alreadyOpen ??= inBigMap;
-            return inBigMap;
-        }
+        public void InspectInitialFrame(bool inBigMap) => _alreadyOpen ??= inBigMap;
 
         public void RecordPress(long tick)
         {
