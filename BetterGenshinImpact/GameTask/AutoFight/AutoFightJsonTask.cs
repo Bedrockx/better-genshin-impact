@@ -738,17 +738,7 @@ public class AutoFightJsonTask : ISoloTask
                         {
                             await Delay(100, _ct);
                             await picker.WaitSkillCd(_ct);
-                            await SimulateHoldElementalSkillAsync(800, _ct);
-                            await SimulateMouseLeftClickLoopAsync(6, _ct);
-                            await Delay(1500, _ct);
-                            // 仅在长 E 明确就绪时等待 500ms 重试一次，识别未知时不重复输入。
-                            if (picker.AfterKazuhaPickup())
-                            {
-                                await Delay(500, _ct);
-                                await SimulateHoldElementalSkillAsync(800, _ct);
-                                await SimulateMouseLeftClickLoopAsync(6, _ct);
-                                picker.AfterKazuhaPickup();
-                            }
+                            await new KazuhaPickup(picker, _ct).RunAsync();
                         }
                     }
                     else

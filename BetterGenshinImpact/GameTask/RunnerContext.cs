@@ -33,7 +33,20 @@ public class RunnerContext : Singleton<RunnerContext>
     /// <summary>
     /// 暂停逻辑
     /// </summary>
-    public bool IsSuspend { get; set; }
+    public bool IsSuspend
+    {
+        get => _isSuspend;
+        set
+        {
+            _isSuspend = value;
+            if (value) Interlocked.Increment(ref _pauseVersion);
+        }
+    }
+
+    // 即使在两帧之间已暂停又恢复，按键前取得的旧画面仍应作废。
+    private volatile bool _isSuspend;
+    private int _pauseVersion;
+    internal int PauseVersion => Volatile.Read(ref _pauseVersion);
 
     /// <summary>
     /// 优先执行配置组

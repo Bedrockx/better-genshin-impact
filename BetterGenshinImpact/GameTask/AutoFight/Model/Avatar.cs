@@ -621,21 +621,26 @@ public class Avatar
         return ReadSkillCdFromScreenshot(region).Cd ?? 0;
     }
 
-    // 万叶长 E 拾取只按实际画面决定是否重试，手动 CD 仍用于调度。
-    internal bool AfterKazuhaPickup()
+    // 战后短时间连续观察普通或腾空布局，只读取模型结果，不写入冷却或界面状态。
+    internal static (string Name, float Score) PeekKazuhaSkill(ImageRegion image, int offsetX)
     {
-        LastSkillTime = DateTime.UtcNow;
-        using var region = CaptureToRectArea();
+        var rect = AutoFightAssets.Get(image).ERectForClassify;
+        rect.X += offsetX;
+        using var crop = image.DeriveCrop(rect);
+        if (!Monitor.TryEnter(ESkillClassifierLock, 20)) return ("", 0);
         try
         {
-            // 就绪图标通常没有冷却数字，只有分类明确为本角色原始 E 就绪时才重试。
-            return ReadSkillCdFromScreenshot(region, holdPickup: true).State == SkillCdState.Ready;
+            var top = ESkillClassifierLazy.Value.Predictor.Classify(crop.CacheImage).GetTopClass();
+            return (top.Name.Name.Replace('_', ' '), (float)top.Confidence);
         }
-        catch (Exception ex) when (ex is not (OperationCanceledException or NormalEndException or RetryException))
-        {
-            Logger.LogWarning(ex, "万叶长 E 拾取状态识别异常，跳过重试");
-            return false;
-        }
+        finally { Monitor.Exit(ESkillClassifierLock); }
+    }
+
+    // 由万叶拾取控制器提供本次单帧。使用时间在按下时记入，手动 CD 仍用于调度。
+    internal bool AfterKazuhaPickup(ImageRegion region)
+    {
+        // 就绪图标通常没有冷却数字，只有分类明确为本角色原始 E 就绪时才重试。
+        return ReadSkillCdFromScreenshot(region, holdPickup: true).State == SkillCdState.Ready;
     }
 
     /// <summary>
