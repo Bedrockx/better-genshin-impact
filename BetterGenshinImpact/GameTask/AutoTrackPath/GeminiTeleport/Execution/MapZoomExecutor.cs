@@ -23,9 +23,6 @@ internal sealed class MapZoomExecutor
     // 1080p 把手模板覆盖 x=35..60，x=62 仍可拖动且光标避开模板取样区。
     internal const double SliderDragX1080 = ZoomButtonX1080 + 15.0d;
     internal const int MaxWheelNotchesSingleShot = 10;
-    private static readonly object CalibLock = new();
-    private static double _wheelZoomPerNotch = 0.085;
-    private static double _sliderBiasZoom = 0.0;
 
     private readonly GeminiRuntime _runtime;
     private readonly TpConfig _tpConfig;
@@ -53,28 +50,6 @@ internal sealed class MapZoomExecutor
         _measureFrameZoom = measureFrameZoom;
     }
 
-    public static double CurrentWheelZoomPerNotch
-    {
-        get
-        {
-            lock (CalibLock)
-            {
-                return _wheelZoomPerNotch;
-            }
-        }
-    }
-
-    private static double CurrentSliderBiasZoom
-    {
-        get
-        {
-            lock (CalibLock)
-            {
-                return _sliderBiasZoom;
-            }
-        }
-    }
-
     public async Task<double> AdjustZoomAsync(
         double currentZoom,
         double targetZoom,
@@ -91,56 +66,111 @@ internal sealed class MapZoomExecutor
             currentZoom = measureZoom();
         }
 
-        if (IsZoomAtTarget(currentZoom, targetZoom, _tpConfig.PrecisionThreshold, maxAllowedZoom))
+        return await ExecuteZoomAsync(currentZoom, targetZoom, _tpConfig.PrecisionThreshold, maxAllowedZoom,
+            _settings.Costs(_delays, 1), moveCursorToCenterAfter, _runtime.Calibration,
+            (from, count) => AdjustByWheelAsync(from, targetZoom, measureZoom, probe, count),
+            from => AdjustBySliderAsync(from, targetZoom, probe, moveCursorToCenterAfter, maxAllowedZoom, isUndergroundDarkened));
+    }
+
+    // 显示上限只用于规划。三次失读后不能据此投影、点击或学习滚轮成败。
+    internal static double ReadRequiredZoom(Func<double?> read, Action wait)
+    {
+        for (int i = 0; i < 3; i++)
         {
-            return currentZoom;
+            if (i > 0) wait();
+            if (read() is double zoom and >= 1 and <= 6) return zoom;
         }
 
-        double delta = Math.Abs(targetZoom - currentZoom);
-        int estNotches = (int)Math.Round(delta / Math.Max(0.02, CurrentWheelZoomPerNotch));
-        if (_settings.EnableWheelZoom && delta <= _settings.WheelZoomMaxDelta && estNotches <= MaxWheelNotchesSingleShot)
-        {
-            double afterWheel = await AdjustByWheelAsync(currentZoom, targetZoom, measureZoom, probe, maxAllowedZoom);
-            double remaining = Math.Abs(afterWheel - targetZoom);
-            if (IsZoomAtTarget(afterWheel, targetZoom, Math.Max(_tpConfig.PrecisionThreshold, 0.12d), maxAllowedZoom))
-            {
-                return afterWheel;
-            }
+        throw new RetryException("连续三次无法确认地图缩放档位，重新定位");
+    }
 
-            // 仍未到位（如误差偏大或需要继续微调）
-            if (remaining <= _settings.WheelZoomMaxDelta && Math.Abs(afterWheel - currentZoom) >= 0.03d)
+    internal static async Task<double> ExecuteZoomAsync(double currentZoom, double targetZoom, double precision,
+        double? maxAllowedZoom, CostModelParams costs, bool returnCursor, TeleportCostCalibration calibration,
+        Func<double, int, Task<double>> wheel, Func<double, Task<double>> slider)
+    {
+        if (currentZoom is not (>= 1 and <= 6))
+            throw new RetryException("缩放前无法确认地图档位");
+        if (IsZoomAtTarget(currentZoom, targetZoom, precision, maxAllowedZoom))
+            return currentZoom;
+
+        double tolerance = Math.Max(precision, .12);
+        var choice = TeleportPathPlanner.ChooseZoom(Math.Abs(targetZoom - currentZoom), costs, returnCursor);
+        if (!choice.Wheel)
+        {
+            double adjusted = await slider(currentZoom);
+            if (choice.Notches > 0) calibration.RecordSkippedWheel(choice.Notches);
+            return adjusted;
+        }
+
+        async Task<(double Zoom, bool Arrived, bool Moved)> Scroll(double from, int count)
+        {
+            long start = Stopwatch.GetTimestamp();
+            double zoom = await wheel(from, count);
+            if (zoom is not (>= 1 and <= 6))
+                throw new RetryException("滚轮操作后未读到有效缩放档位");
+
+            bool arrived = IsZoomAtTarget(zoom, targetZoom, tolerance, maxAllowedZoom);
+            bool moved = MovedToward(from, zoom, targetZoom);
+            if (arrived && moved)
             {
-                afterWheel = await AdjustByWheelAsync(afterWheel, targetZoom, measureZoom, probe, maxAllowedZoom);
-                if (IsZoomAtTarget(afterWheel, targetZoom, Math.Max(_tpConfig.PrecisionThreshold, 0.12d), maxAllowedZoom))
+                calibration.RecordWheel(Stopwatch.GetElapsedTime(start).TotalMilliseconds, count);
+                // 边界截断、超出点击上限及单格量化均不能用于校准步距。
+                if (count >= 2 && zoom is > 1.15 and < 5.85 && Math.Abs(zoom - targetZoom) <= .12)
+                    calibration.RecordGeometry(s => s.WithWheelStep(Math.Abs(zoom - from) / count));
+            }
+            return (zoom, arrived, moved);
+        }
+
+        var first = await Scroll(currentZoom, choice.Notches);
+        if (first.Arrived)
+        {
+            // 原位置已可用但没有可信位移时，既不奖励，也不惩罚。
+            if (first.Moved) calibration.RecordWheelSuccess(choice.Notches);
+            return first.Zoom;
+        }
+
+        long recovery = Stopwatch.GetTimestamp();
+        double reserveMs = Math.Max(400, costs.CostZoomSliderBaseMs + costs.CostZoomWheelBaseMs);
+        int entry = calibration.BeginWheelRecovery(choice.Notches, reserveMs);
+        bool completed = false;
+        try
+        {
+            double afterWheel = first.Zoom;
+            var correction = TeleportPathPlanner.ChooseZoom(Math.Abs(targetZoom - afterWheel), costs, returnCursor);
+            if (first.Moved && correction.Wheel)
+            {
+                var second = await Scroll(afterWheel, correction.Notches);
+                afterWheel = second.Zoom;
+                if (second.Arrived)
                 {
+                    completed = true;
                     return afterWheel;
                 }
             }
 
-            _logger.LogDebug("[GeminiZoom] 滚轮未完全到位({Cur:0.00}→{Target:0.00})，回退滑块补齐", afterWheel, targetZoom);
-            return await AdjustBySliderAsync(afterWheel, targetZoom, probe, moveCursorToCenterAfter, maxAllowedZoom, isUndergroundDarkened);
+            double result = await slider(afterWheel);
+            completed = true;
+            return result;
         }
-
-        return await AdjustBySliderAsync(currentZoom, targetZoom, probe, moveCursorToCenterAfter, maxAllowedZoom, isUndergroundDarkened);
+        finally
+        {
+            // 补偿本身异常时，已确认的首次失手至少按实际等待和预留中的较大者计一次。
+            calibration.FinishWheelRecovery(entry, Stopwatch.GetElapsedTime(recovery).TotalMilliseconds, !completed);
+        }
     }
 
+    private static bool MovedToward(double from, double zoom, double target)
+        => (zoom - from) * (target - from) > 0 && Math.Abs(zoom - from) >= .03;
+
     private async Task<double> AdjustByWheelAsync(
-        double currentZoom,
-        double targetZoom,
-        Func<double> measureZoom,
-        TeleportProbeSession? probe,
-        double? maxAllowedZoom)
+        double currentZoom, double targetZoom, Func<double> measureZoom, TeleportProbeSession? probe, int notches)
     {
-        long startTick = Stopwatch.GetTimestamp();
         // 光标置于地图安全中心再滚动
         MoveTo1080P(960, 540);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelPreScrollDelayMs, _ct);
 
         // 缩放语义：1.0 最大(放大), 6.0 最小(缩小)；向下滚(-1)增大 zoomLevel，向上滚(+1)减小 zoomLevel
         int sign = targetZoom > currentZoom ? -1 : 1;
-        double perNotch = CurrentWheelZoomPerNotch;
-        int notches = Math.Clamp((int)Math.Round(Math.Abs(targetZoom - currentZoom) / Math.Max(0.02, perNotch)), 1, MaxWheelNotchesSingleShot);
-
         int intervalMs = _delays.WheelNotchIntervalMs;
         for (int i = 0; i < notches; i++)
         {
@@ -154,26 +184,11 @@ internal sealed class MapZoomExecutor
 
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelSettleMs, _ct);
         double afterZoom = measureZoom();
-        double actualDelta = afterZoom - currentZoom;
-
-        if (actualDelta * (targetZoom - currentZoom) > 0 && Math.Abs(actualDelta) >= 0.03d)
-        {
-            if (IsZoomAtTarget(afterZoom, targetZoom, Math.Max(_tpConfig.PrecisionThreshold, 0.12d), maxAllowedZoom))
-            {
-                _runtime.Calibration.RecordWheel(Stopwatch.GetElapsedTime(startTick).TotalMilliseconds, notches);
-            }
-            double measuredPerNotch = Math.Clamp(Math.Abs(actualDelta) / notches, 0.02d, 0.25d);
-            lock (CalibLock)
-            {
-                double relDiff = Math.Abs(measuredPerNotch - _wheelZoomPerNotch) / Math.Max(0.02d, _wheelZoomPerNotch);
-                double alpha = relDiff > 0.25d ? 0.7d : 0.3d;
-                _wheelZoomPerNotch = Math.Clamp(_wheelZoomPerNotch * (1.0d - alpha) + measuredPerNotch * alpha, 0.02d, 0.25d);
-            }
-        }
-
         probe?.RecordZoom("wheel");
         return afterZoom;
     }
+
+    internal static bool IsLargeSliderChange(double zoomDelta) => zoomDelta >= 1.2d;
 
     public async Task<double> AdjustBySliderAsync(
         double currentZoom,
@@ -189,7 +204,7 @@ internal sealed class MapZoomExecutor
         }
 
         targetZoom = Math.Clamp(targetZoom, 1.0d, 6.0d);
-        double bias = (targetZoom > 1.05d && targetZoom < 5.95d) ? CurrentSliderBiasZoom : 0.0d;
+        double bias = (targetZoom > 1.05d && targetZoom < 5.95d) ? _settings.Geometry.SliderBias : 0.0d;
         double aimedZoom = Math.Clamp(targetZoom - bias, 1.0d, 6.0d);
 
         double targetY = _tpConfig.ZoomStartY + (_tpConfig.ZoomEndY - _tpConfig.ZoomStartY) * (aimedZoom - 1.0d) / 5.0d;
@@ -232,9 +247,10 @@ internal sealed class MapZoomExecutor
             if (settled && sampledZoom is double settledZoom)
             {
                 afterZoom = settledZoom;
-                if ((afterZoom - currentZoom) * (targetZoom - currentZoom) > 0 && Math.Abs(afterZoom - currentZoom) >= 0.03d)
+                if (MovedToward(currentZoom, afterZoom, targetZoom))
                 {
-                    _runtime.Calibration.RecordSlider(Stopwatch.GetElapsedTime(startTick).TotalMilliseconds, moveCursorToCenterAfter);
+                    _runtime.Calibration.RecordSlider(Stopwatch.GetElapsedTime(startTick).TotalMilliseconds,
+                        moveCursorToCenterAfter, zoomDelta);
                 }
                 break;
             }
@@ -262,13 +278,13 @@ internal sealed class MapZoomExecutor
             throw new RetryException("滑块缩放后的地图画布未能确认停稳或到位");
         }
 
-        if (targetZoom > 1.15d && targetZoom < 5.85d && Math.Abs(afterZoom - targetZoom) <= 0.35d)
+        if (targetZoom > 1.15d && targetZoom < 5.85d && MovedToward(currentZoom, afterZoom, targetZoom))
         {
             double observedBias = Math.Clamp(afterZoom - aimedZoom, -0.18d, 0.18d);
-            lock (CalibLock)
+            _runtime.Calibration.RecordGeometry(s => s with
             {
-                _sliderBiasZoom = Math.Clamp(_sliderBiasZoom * 0.4 + observedBias * 0.6, -0.18d, 0.18d);
-            }
+                SliderBias = Math.Clamp(s.SliderBias * .4 + observedBias * .6, -.18, .18)
+            });
         }
 
         probe?.RecordZoom("slider");
@@ -284,7 +300,7 @@ internal sealed class MapZoomExecutor
         var prevSamples = new Vec3b[MapDragExecutor.MapSamplePointCount];
         bool needsMotion = sampleBefore is not null && !sampleIsFlat && zoomDelta >= 0.25d;
         bool motionSeen = !needsMotion;
-        bool isLargeZoom = zoomDelta >= 1.2d;
+        bool isLargeZoom = IsLargeSliderChange(zoomDelta);
         int minSettleMs = _delays.GetSliderZoomMinSettleMs(isLargeZoom);
         int stableTimeoutMs = _delays.GetSliderZoomStableTimeoutMs(isLargeZoom);
         double targetTolerance = Math.Max(_tpConfig.PrecisionThreshold, 0.15d);

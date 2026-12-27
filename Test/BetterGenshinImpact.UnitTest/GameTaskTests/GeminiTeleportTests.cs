@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using CommunityToolkit.Mvvm.Messaging;
@@ -148,7 +149,7 @@ public class GeminiTeleportTests
         Assert.Equal(50, config.CostSwitchAreaMs);
         Assert.Equal(3000, config.CostZoomSliderBaseMs);
         Assert.Equal(80, config.CostZoomWheelBaseMs);
-        Assert.Equal(215, config.CostDragFixedMs);
+        Assert.Equal(290, config.CostDragFixedMs);
         Assert.Equal(1, config.CostDragMsPer100Px);
         Assert.Equal(55, config.CostLocalLocateMs);
         Assert.Equal(595, config.CostSecondarySelectMs);
@@ -173,11 +174,11 @@ public class GeminiTeleportTests
         Assert.False(settings.UseFastOpenMap);
         Assert.True(settings.UseLandmarkPositioning);
         Assert.True(settings.DebugProbeMode);
-        Assert.Equal(595, settings.CostSwitchAreaMs);
+        Assert.Equal(780, settings.CostSwitchAreaMs);
         Assert.Equal(280, settings.CostZoomSliderBaseMs);
         Assert.Equal(80, settings.CostZoomWheelBaseMs);
-        Assert.Equal(215, settings.CostDragFixedMs);
-        Assert.Equal(10, settings.CostDragMsPer100Px);
+        Assert.Equal(290, settings.CostDragFixedMs);
+        Assert.Equal(8.5, settings.CostDragMsPer100Px);
         Assert.Equal(55, settings.CostLocalLocateMs);
         Assert.Equal(595, settings.CostSecondarySelectMs);
     }
@@ -336,9 +337,10 @@ public class GeminiTeleportTests
     {
         int count = 0;
         var attempt = new TeleportConfirmExecutor.ConfirmAttempt();
-        Assert.True(attempt.TryPress(100, 280, () => count++));
-        Assert.False(attempt.TryPress(379, 280, () => count++));
-        Assert.True(attempt.TryPress(380, 280, () => count++));
+        bool Press(long now) => attempt.TryPress(280, 0, () => 0, () => count++, () => now);
+        Assert.True(Press(100));
+        Assert.False(Press(379));
+        Assert.True(Press(380));
         Assert.Equal(2, count);
 
         var watch = new TeleportConfirmExecutor.TransitionWatch(200);
@@ -426,6 +428,39 @@ public class GeminiTeleportTests
         }
         Assert.Equal(debug && probeEnabled,
             logger.Entries.Any(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("[GeminiProbe]")));
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void ConfirmTimingOnlyCountsDeliveredPressesOnTheFinalClick(bool debug, bool enabled, bool transitioned)
+    {
+        var logger = new ProbeLogger(debug);
+        var probe = new TeleportProbeSession(logger, "Teyvat", enabled);
+        var attempt = new TeleportConfirmExecutor.ConfirmAttempt(probe);
+        int sent = 0;
+        bool Press(long now) => attempt.TryPress(280, 0, () => 0, () => sent++, () => now);
+        probe.MarkTargetClicked();
+        Assert.True(Press(100));
+        probe.MarkTargetClicked();
+        Assert.False(Press(379)); // 重新点击不重置限频
+        Assert.True(Press(380));
+        Assert.True(Press(660));
+        if (transitioned) probe.MarkActionCompleted();
+        Assert.True(Press(940)); // 过渡后的落地补救独立于点击确认
+        Assert.Equal(4, sent);
+        probe.CompleteAndLog(transitioned);
+
+        var timings = logger.Entries.Where(e => e.Message.Contains("[GeminiConfirmTiming]")).ToArray();
+        if (debug && enabled && transitioned)
+        {
+            var entry = Assert.Single(timings);
+            Assert.Equal(LogLevel.Debug, entry.Level);
+            Assert.Contains("clicks=2 presses=2", entry.Message);
+        }
+        else Assert.Empty(timings);
     }
 
     private sealed class ProbeLogger(bool debug) : ILogger
@@ -532,6 +567,58 @@ public class GeminiTeleportTests
         {
             NavigationPositionCache.Invalidate();
             WeakReferenceMessenger.Default.UnregisterAll(recipient);
+        }
+    }
+
+    private sealed class EmptyRecovery(Func<ImageRegion> capture) : JobUiContext
+    {
+        internal override ImageRegion CaptureToRectArea() => capture();
+        internal override DateTimeOffset ServerTime => new(2026, 12, 27, 4, 0, 0, TimeSpan.Zero);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalCancellationDuringEmptyFrameRetriesKeepsSuspension(bool welkin)
+    {
+        var context = RunnerContext.Instance;
+        bool original = context.IsSuspend;
+        int before = context.AutoPickTriggerStopCount;
+        int calls = 0;
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            context.IsSuspend = false;
+            var ui = new EmptyRecovery(() =>
+            {
+                using var frame = GeminiRuntime.CaptureWithRetry(() =>
+                {
+                    if (++calls == 2)
+                    {
+                        context.IsSuspend = true;
+                        cts.CancelAfter(65);
+                    }
+                    return null;
+                }, () => TaskControl.TrySuspend(cts.Token), cts.Token);
+                throw new InvalidOperationException("暂停后不应得到有效画面");
+            });
+            if (welkin)
+            {
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    new BlessingOfTheWelkinMoonTask().Start(cts.Token, ui));
+            }
+            else
+            {
+                Assert.Throws<RetryException>(() => MapZoomExecutor.ReadRequiredZoom(() => null, () => { }));
+                await Assert.ThrowsAsync<OperationCanceledException>(() => new ReturnMainUiTask().Start(cts.Token, ui));
+            }
+            Assert.Equal(2, calls);
+            Assert.True(context.IsSuspend);
+            Assert.Equal(before, context.AutoPickTriggerStopCount);
+        }
+        finally
+        {
+            context.IsSuspend = original;
         }
     }
 

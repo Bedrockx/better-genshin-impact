@@ -44,7 +44,7 @@ internal static class GeminiLandmarks
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
-            // 识别或资源异常时允许基米回退到背景定位，任务停止信号由调用方处理。
+            // 识别或资源异常时允许哈基米回退到背景定位，任务停止信号由调用方处理。
             return false;
         }
     }

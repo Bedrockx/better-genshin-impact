@@ -232,6 +232,12 @@ public partial class CommonSettingsPageViewModel : ViewModel
     }
 
     [RelayCommand]
+    private void ClearGeminiLearning()
+    {
+        Config.TpConfig.Gemini.ResetLearning();
+    }
+
+    [RelayCommand]
     private void ResetGeminiTeleport()
     {
         Config.TpConfig.Gemini.Reset();

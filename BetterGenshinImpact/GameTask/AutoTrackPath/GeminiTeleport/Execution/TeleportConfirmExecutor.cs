@@ -30,7 +30,7 @@ namespace BetterGI.Plugin.GeminiTeleport;
 /// - 操作档位控制前景点击节奏；
 /// - 识别档位控制面板与渐变检测时机，按 F 后从同一时刻计算首次识别和补按门槛；
 /// - 水下/地下跨层点击自动采用延长的面板超时；「添加标记」白底关闭按钮严禁误入二次选点，失手时原位居中补点；
-/// - 触发传送后前 1200ms 零截图静默等待，随后按配置间隔（默认 200ms）轻量轮询主界面。
+/// - 触发传送后前 1200ms 零截图静默等待，随后按 200ms 轮询主界面，接近预计落地时缩短间隔。
 /// </summary>
 internal sealed class TeleportConfirmExecutor
 {
@@ -54,21 +54,22 @@ internal sealed class TeleportConfirmExecutor
     internal enum TransitionStatus { TransitionObserved, MapExitedWithoutTransition, TimedOut }
 
     // 同一次传送确认的快路径、二次选点和补按共用实际按键时间。
-    internal sealed class ConfirmAttempt
+    internal sealed class ConfirmAttempt(TeleportProbeSession? probe = null)
     {
         private long? _lastConfirmKeyPressTick;
 
         public bool LoadingScreenSeen { get; set; }
 
-        public bool TryPress(long now, int gapMs, Action press)
+        public bool TryPress(int gapMs, int frameVersion, Func<int> ensureActive, Action press, Func<long> clock)
         {
-            if (_lastConfirmKeyPressTick is long last && !CanRepressConfirm(now, last, gapMs))
-            {
+            // 失焦或暂停后丢弃旧帧决定，交给下一轮重新识别按钮。
+            if (ensureActive() != frameVersion ||
+                _lastConfirmKeyPressTick is long last && !CanRepressConfirm(clock(), last, gapMs))
                 return false;
-            }
 
             press();
-            _lastConfirmKeyPressTick = now;
+            _lastConfirmKeyPressTick = clock();
+            probe?.MarkConfirmPressed();
             return true;
         }
     }
@@ -223,8 +224,11 @@ internal sealed class TeleportConfirmExecutor
     private bool TryPressConfirmKey(ConfirmAttempt confirm)
     {
         _ct.ThrowIfCancellationRequested();
-        return confirm.TryPress(Environment.TickCount64, _delays.RepressGapMs,
-            () => _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_F));
+        return confirm.TryPress(_delays.RepressGapMs, _runtime.CaptureVersion, () =>
+        {
+            _runtime.EnsureActive();
+            return _runtime.ActivityVersion;
+        }, () => _runtime.PressKey(User32.VK.VK_F), () => Environment.TickCount64);
     }
 
     public async Task ClickPointAndConfirmAsync(
@@ -238,7 +242,7 @@ internal sealed class TeleportConfirmExecutor
         Func<Task<(double ClickX, double ClickY)?>>? recenterAndRecomputeClickAsync = null)
     {
         bool optionListReopened = false;
-        var confirm = new ConfirmAttempt();
+        var confirm = new ConfirmAttempt(probe);
 
         async Task<bool> ClickAndTryConfirmAsync(double x, double y)
         {
@@ -254,6 +258,7 @@ internal sealed class TeleportConfirmExecutor
                     holdMs: _delays.ClickHoldMs,
                     _ct);
 
+                probe?.MarkTargetClicked();
                 var status = await TryConfirmAfterClickAsync(targetTp, confirm);
                 if (status == PointConfirmStatus.MapExitedWithoutTransition)
                 {
@@ -305,8 +310,9 @@ internal sealed class TeleportConfirmExecutor
         }
 
         probe?.MarkActionCompleted();
+        _runtime.EndMapPlan();
 
-        await WaitForTeleportCompletionAsync(requireLoadingScreen, transitionObserved, confirm);
+        await WaitForTeleportCompletionAsync(requireLoadingScreen, transitionObserved, confirm, probe);
     }
 
     private async Task<PointConfirmStatus> TryConfirmAfterClickAsync(GiTpPosition? targetTp, ConfirmAttempt confirm)
@@ -748,13 +754,14 @@ internal sealed class TeleportConfirmExecutor
         return false;
     }
 
-    private async Task WaitForTeleportCompletionAsync(bool requireLoadingScreen, bool transitionObserved, ConfirmAttempt confirm)
+    private async Task WaitForTeleportCompletionAsync(bool requireLoadingScreen, bool transitionObserved, ConfirmAttempt confirm, TeleportProbeSession? probe)
     {
         if (!transitionObserved)
         {
             throw new TeleportLoadingTimeoutException("未观察到传送过渡，无法确认落地");
         }
 
+        var completion = Stopwatch.StartNew();
         if (requireLoadingScreen && !confirm.LoadingScreenSeen)
         {
             int loadingTimeoutMs = _delays.LoadingScreenRequiredTimeoutMs;
@@ -767,23 +774,34 @@ internal sealed class TeleportConfirmExecutor
         }
         else if (!requireLoadingScreen)
         {
-            // 两阶段低 CPU 等待：触发传送后前 1200ms 零截图静默等待，随后每 200ms 轻量轮询主界面
+            // 两阶段低 CPU 等待：触发传送后前 1200ms 零截图静默等待，接近预计落地时提高检测频率
             await _runtime.Delay(1200, _ct);
         }
 
-        const int pollMs = GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds;
-        const int maxAttempts = 60_000 / pollMs;
+        // 按时间安排重检查，避免提高主界面轮询频率后增加补按和月卡处理次数。
+        long nextHeavy = 0, nextWelkin = 4800;
+        double lastNegative = 0, captureMs = 0, checkMs = 0;
+        int polls = 0, fastPolls = 0;
+        bool intervened = requireLoadingScreen;
         var waitSw = Stopwatch.StartNew();
-
-        for (int i = 0; i < maxAttempts; i++)
+        while (waitSw.ElapsedMilliseconds < 60_000)
         {
             _ct.ThrowIfCancellationRequested();
-            bool runHeavyChecks = i == 0 || i % 5 == 0;
-            bool shouldCheckWelkin = !requireLoadingScreen && waitSw.ElapsedMilliseconds >= 4000 && i % 8 == 0;
+            long now = waitSw.ElapsedMilliseconds;
+            bool runHeavyChecks = now >= nextHeavy;
+            if (runHeavyChecks) nextHeavy = now + 1000;
+            bool shouldCheckWelkin = !requireLoadingScreen && now >= nextWelkin;
+            if (shouldCheckWelkin) nextWelkin = now + 1600;
+            double start = completion.Elapsed.TotalMilliseconds;
             bool buttonFound = false;
 
             using (var capture = _runtime.CaptureToRectArea())
             {
+                // 这里只量截图调用的时间，不把采样时刻视为游戏渲染时间戳。
+                double acquired = completion.Elapsed.TotalMilliseconds;
+                double sampleAt = (start + acquired) / 2;
+                polls++;
+                captureMs += acquired - start;
                 if (requireLoadingScreen && GeminiVision.IsInRevivePrompt(capture))
                 {
                     _logger.LogWarning("[传送] 传送过程中检测到复苏弹窗，疑似角色死亡");
@@ -793,9 +811,16 @@ internal sealed class TeleportConfirmExecutor
                 if (Bv.IsInMainUi(capture))
                 {
                     _ct.ThrowIfCancellationRequested();
+                    double checkEnd = completion.Elapsed.TotalMilliseconds;
+                    var calibration = _runtime.Calibration;
+                    if (TryEstimateCompletion(lastNegative, sampleAt, intervened, out double midpoint))
+                        calibration.RecordCompletion(midpoint);
+                    probe?.RecordCompletion(calibration.CrossMap, polls, fastPolls, lastNegative, sampleAt,
+                        captureMs, checkMs + checkEnd - start, intervened);
                     return;
                 }
 
+                lastNegative = sampleAt;
                 if (runHeavyChecks)
                 {
                     using var btn = capture.Find(_assets.TeleportButtonRo);
@@ -805,17 +830,31 @@ internal sealed class TeleportConfirmExecutor
 
             if (buttonFound)
             {
+                intervened = true;
                 TryPressConfirmKey(confirm);
             }
 
+            double checkedAt = completion.Elapsed.TotalMilliseconds;
+            checkMs += checkedAt - start;
+            int pollMs = intervened ? GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds
+                : _runtime.Calibration.PollCompletion(checkedAt, checkedAt - start);
+            if (pollMs < GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds) fastPolls++;
             await _runtime.Delay(pollMs, _ct);
             if (shouldCheckWelkin)
             {
-                await _welkinTask.Start(_ct);
+                // 仅排除实际处理弹窗的样本，保留超过 6 秒的正常加载。
+                intervened |= await _welkinTask.Start(_ct, _runtime);
             }
         }
 
         throw new TeleportLoadingTimeoutException("传送等待超时");
+    }
+
+    internal static bool TryEstimateCompletion(double lastNegative, double firstPositive, bool intervened, out double midpoint)
+    {
+        midpoint = (lastNegative + firstPositive) / 2;
+        return !intervened && lastNegative >= 1200 && firstPositive - lastNegative is > 0 and <= 500
+            && midpoint is >= 1200 and <= 15000;
     }
 
     private async Task<bool> WaitForLoadingScreenAsync(int timeoutMs, int intervalMs)

@@ -31,7 +31,8 @@ internal enum AreaSwitchKind
 internal readonly record struct AreaSwitchResult(
     double ZoomAfter,
     long ClickDownTick,
-    AreaSwitchKind Kind);
+    AreaSwitchKind Kind,
+    bool NeedsPositionCheck = false);
 
 /// <summary>
 /// 大地图区域切换执行器：
@@ -65,12 +66,14 @@ internal sealed class AreaSwitchExecutor
     private readonly CancellationToken _ct;
     private readonly GeminiDelayProfile _delays;
     private readonly Rect _captureRect;
+    private readonly Func<ImageRegion, double?> _measureFrameZoom;
 
     public AreaSwitchExecutor(
         GeminiRuntime runtime,
         GeminiDelayProfile delays,
         GeminiTeleportAssets assets,
         SwitchAreaRegionAssets switchAssets,
+        Func<ImageRegion, double?> measureFrameZoom,
         CultureInfo cultureInfo,
         ILogger logger,
         CancellationToken ct)
@@ -78,6 +81,7 @@ internal sealed class AreaSwitchExecutor
         _runtime = runtime;
         _assets = assets;
         _switchAssets = switchAssets;
+        _measureFrameZoom = measureFrameZoom;
         _cultureInfo = cultureInfo;
         _logger = logger;
         _ct = ct;
@@ -113,9 +117,10 @@ internal sealed class AreaSwitchExecutor
         }
 
         _logger.LogDebug(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
-        // 霜月已有独立的长动画和地区校验。其余固定中心跨图复用抽屉关闭帧。
+        // 切回提瓦特后滑块可能晚于抽屉更新。独立读取就绪画面，避免用旧图的档位决定滚轮方向。
+        bool returning = switchKind == AreaSwitchKind.IndependentToTeyvat;
         var (clickDownTick, area) = await ClickDrawerAreaAsync(hit.Rect, hit.Width, hit.Height,
-            isMoonCanon ? null : fixedCenterMap);
+            isMoonCanon || returning ? null : fixedCenterMap);
 
         if (switchKind == AreaSwitchKind.TeyvatSameMap)
         {
@@ -131,6 +136,7 @@ internal sealed class AreaSwitchExecutor
         {
             AreaSwitchKind.StandaloneOrRecovery => _delays.TeyvatDragReadyAfterClickMs,
             AreaSwitchKind.TeyvatSameMap => _delays.TeyvatDirectClickOrZoomReadyAfterClickMs,
+            AreaSwitchKind.IndependentToTeyvat => FirstReturnCheckMs(_delays),
             _ => _delays.CrossMapDragOrZoomReadyAfterClickMs,
         };
         if (isMoonCanon)
@@ -152,23 +158,35 @@ internal sealed class AreaSwitchExecutor
             }
         }
 
-        bool waitedMoonCanonLongAnim = false;
         if (isMoonCanon && await WaitForMoonCanonReadyIfNeededAsync())
         {
-            waitedMoonCanonLongAnim = true;
             await waitMapStableAsync(_delays.AreaStandaloneStableTimeoutMs);
             result = result with { ClickDownTick = Stopwatch.GetTimestamp() };
         }
 
-        double fallbackZoom = knownZoomBefore ?? IndependentToTeyvatResetZoom;
-        double zoomAfter = (switchKind, waitedMoonCanonLongAnim, usedMondstadtSpringboard) switch
+        // 同图跳转不改缩放。跨图和恢复必须读回实际值，规划用的重置档位不能作为点击依据。
+        double zoomAfter;
+        if (returning)
         {
-            (AreaSwitchKind.IndependentToTeyvat, _, _) => IndependentToTeyvatResetZoom,
-            (_, true, _) => TryMeasureZoom(measureZoom, usedMondstadtSpringboard ? IndependentToTeyvatResetZoom : fallbackZoom),
-            (_, _, true) => IndependentToTeyvatResetZoom,
-            (AreaSwitchKind.StandaloneOrRecovery, _, _) => TryMeasureZoom(measureZoom, fallbackZoom),
-            _ => knownZoomBefore is > 0 ? knownZoomBefore.Value : TryMeasureZoom(measureZoom, IndependentToTeyvatResetZoom),
-        };
+            var confirmed = await ConfirmReturnZoomAsync(knownZoomBefore, ReadReturnFrame,
+                ms => PreciseDelayHelper.DelayAsync(_runtime, ms, _ct), _ct, areaName);
+            zoomAfter = confirmed.Zoom;
+            result = result with { NeedsPositionCheck = confirmed.NeedsPositionCheck };
+            _logger.LogDebug(
+                "[GeminiSwitch] 切回提瓦特复核 old={Old:0.000} zoom={Zoom:0.000} frames={Frames} verify={Verify} elapsed={Ms:0}ms",
+                knownZoomBefore, zoomAfter, confirmed.Frames, confirmed.NeedsPositionCheck,
+                Stopwatch.GetElapsedTime(clickDownTick).TotalMilliseconds);
+        }
+        else
+        {
+            zoomAfter = switchKind == AreaSwitchKind.TeyvatSameMap && !usedMondstadtSpringboard
+                        && knownZoomBefore is >= 1 and <= 6
+                ? knownZoomBefore.Value
+                : measureZoom();
+        }
+        if (zoomAfter is not (>= 1 and <= 6))
+            throw new RetryException("切区后无法确认地图缩放档位");
+
         if (switchKind == AreaSwitchKind.IndependentToTeyvat
             && knownZoomBefore is double prev
             && Math.Abs(prev - zoomAfter) > 0.15)
@@ -187,6 +205,72 @@ internal sealed class AreaSwitchExecutor
         probe?.RecordSwitchArea();
 
         return result with { ZoomAfter = zoomAfter };
+    }
+
+    // 把首读安排在原直点等待期内，最早第二次确认时才达到直点门槛。
+    private const int ReturnCheckIntervalMs = 70;
+
+    internal static int FirstReturnCheckMs(GeminiDelayProfile delays) =>
+        Math.Max(delays.CrossMapDragOrZoomReadyAfterClickMs,
+            delays.CrossMapDirectClickOrLocateReadyAfterClickMs - ReturnCheckIntervalMs);
+
+    private (double? Zoom, BottomRightAreaResult? Area) ReadReturnFrame()
+    {
+        using var frame = _runtime.CaptureToRectArea();
+        if (!GeminiVision.HasPixels(frame)) return default;
+        using var close = frame.Find(_assets.MapCloseButtonWhiteRo);
+        if (close.IsExist()) return default;
+        double? zoom = _measureFrameZoom(frame);
+        if (zoom is not (>= 1 and <= 6)) return default;
+        var area = BigMapBottomRightAreaReader.TryRead(frame, _cultureInfo, _logger);
+        _logger.LogDebug("[GeminiSwitch] 返回定位帧 map={Map} country={Country} match={Mode} zoom={Zoom:0.000}",
+            area.MapName, area.Country, area.MatchMode, zoom);
+        return (zoom, area);
+    }
+
+    internal static async Task<(double Zoom, bool NeedsPositionCheck, int Frames)> ConfirmReturnZoomAsync(
+        double? previousZoom, Func<(double? Zoom, BottomRightAreaResult? Area)> read,
+        Func<int, Task> wait, CancellationToken ct, string? expectedCountry = null)
+    {
+        const double tolerance = .05;
+        double? last = null;
+        bool previousConfirmed = false;
+        for (int i = 0; i < 5; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (i > 0) await wait(ReturnCheckIntervalMs);
+            ct.ThrowIfCancellationRequested();
+            var (zoom, area) = read();
+            ct.ThrowIfCancellationRequested();
+            if (zoom is not (>= 1 and <= 6) || ConflictsWithFixedCenter(nameof(MapTypes.Teyvat), area)
+                || area is { MatchMode: "KnownRealm" })
+            {
+                last = null;
+                previousConfirmed = false;
+                continue;
+            }
+
+            bool confirmed = area is { Kind: BottomRightAreaKind.MatchedKnownArea,
+                MapName: nameof(MapTypes.Teyvat), MatchMode: "Exact" or "Normalized" }
+                && (string.IsNullOrEmpty(expectedCountry) || string.IsNullOrEmpty(area.Country)
+                    || string.Equals(expectedCountry, area.Country, StringComparison.Ordinal));
+            if (last is double prior && Math.Abs(zoom.Value - prior) <= tolerance)
+            {
+                // 区域不明、地区矛盾、旧档未变或切图前失读都不能授权按预设中心点击。调用方必须先取得真实视口。
+                bool changed = previousZoom is >= 1 and <= 6
+                    && Math.Abs(prior - previousZoom.Value) > tolerance
+                    && Math.Abs(zoom.Value - previousZoom.Value) > tolerance;
+                if (previousConfirmed && confirmed && changed)
+                    return (zoom.Value, false, i + 1);
+
+                // 抽屉消失时滑块可能还停在原图，多给一次自然刷新，再走实际定位兜底。
+                if (i >= 2) return (zoom.Value, true, i + 1);
+            }
+            last = zoom;
+            previousConfirmed = confirmed;
+        }
+
+        throw new RetryException("切回提瓦特后未能确认稳定的地图与缩放档位");
     }
 
     private static bool IsMoonCanonArea(string areaName)
@@ -439,20 +523,6 @@ internal sealed class AreaSwitchExecutor
         if (elapsedMs < targetPostClickMs)
         {
             await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Ceiling(targetPostClickMs - elapsedMs), _ct);
-        }
-    }
-
-    private double TryMeasureZoom(Func<double> measureZoom, double fallback)
-    {
-        try
-        {
-            double zoom = measureZoom();
-            return zoom is >= 1.0 and <= 6.0 ? zoom : fallback;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
-        {
-            _logger.LogDebug(ex, "[GeminiSwitch] 切区后读取缩放失败，使用 {Zoom:0.00}", fallback);
-            return fallback;
         }
     }
 

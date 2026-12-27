@@ -281,7 +281,7 @@ public class TpTask
         return RecognitionAssets.Get("QuickTeleport", objectName, region);
     }
 
-    // 基米固定神像由 Tp 自行开图，避免两套地图就绪判定在动画中重复按 M。就近选择仍需先读地图中心。
+    // 哈基米固定神像由 Tp 自行开图，避免两套地图就绪判定在动画中重复按 M。就近选择仍需先读地图中心。
     internal static bool ShouldPreOpenMapForStatue(bool useGeminiTeleport, bool useNearestStatue)
         => !useGeminiTeleport || useNearestStatue;
 
@@ -1409,7 +1409,7 @@ public class TpTask
         {
             if (_tpConfig.UseGeminiTeleport)
             {
-                // 基米在内部完成重试，复用本次传送的总时限和成功地图缓存。
+                // 哈基米在内部完成重试，复用本次传送的总时限和成功地图缓存。
                 var result = await new BetterGI.Plugin.GeminiTeleport.GeminiTpTask(timeoutCts.Token)
                     .Tp(tpX, tpY, mapName, force);
                 timeoutCts.Token.ThrowIfCancellationRequested();

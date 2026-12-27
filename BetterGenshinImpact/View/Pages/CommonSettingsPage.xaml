@@ -1337,7 +1337,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T 使用基米传送}"
+                                  Text="{i18n:T 使用哈基米传送}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
@@ -1355,23 +1355,13 @@
                                  Icon="{ui:SymbolIcon Settings24}"
                                  Visibility="{Binding Config.TpConfig.UseGeminiTeleport, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <ui:CardExpander.Header>
-                        <ui:TextBlock Text="{i18n:T 基米传送参数}" TextWrapping="Wrap" />
+                        <ui:TextBlock Text="{i18n:T 哈基米传送参数}" TextWrapping="Wrap" />
                     </ui:CardExpander.Header>
                     <StackPanel>
                         <StackPanel.Resources>
                             <Style x:Key="GeminiHint" TargetType="TextBlock">
                                 <Setter Property="TextWrapping" Value="Wrap" />
                                 <Setter Property="Foreground" Value="{ui:ThemeResource TextFillColorTertiaryBrush}" />
-                            </Style>
-                            <Style x:Key="GeminiNumber" TargetType="ui:NumberBox" BasedOn="{StaticResource {x:Type ui:NumberBox}}">
-                                <Setter Property="DockPanel.Dock" Value="Right" />
-                                <Setter Property="Width" Value="126" />
-                                <Setter Property="Margin" Value="12,0,0,0" />
-                                <Setter Property="AcceptsExpression" Value="False" />
-                                <Setter Property="MaxDecimalPlaces" Value="1" />
-                                <Setter Property="SmallChange" Value="0.1" />
-                                <Setter Property="SpinButtonPlacementMode" Value="Inline" />
-                                <Setter Property="ValidationMode" Value="InvalidInputOverwritten" />
                             </Style>
                         </StackPanel.Resources>
 
@@ -1383,78 +1373,27 @@
                             <StackPanel>
                                 <ui:TextBlock Text="{i18n:T 优先使用传送点网络定位}" TextWrapping="Wrap" />
                                 <TextBlock Style="{StaticResource GeminiHint}"
-                                           Text="{i18n:T 仅影响基米传送。关闭或定位失败时，使用基米自带的定位方式。}" />
+                                           Text="{i18n:T 仅影响哈基米传送。关闭或定位失败时，使用哈基米自带的定位方式。}" />
                             </StackPanel>
                         </DockPanel>
 
                         <DockPanel Margin="0,12,0,0">
-                            <ui:NumberBox Style="{StaticResource GeminiNumber}"
-                                          AutomationProperties.Name="{i18n:T 最小缩放等级}"
-                                          Minimum="1"
-                                          Maximum="6"
-                                          Value="{Binding Config.TpConfig.Gemini.MinZoomLevel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                                <b:Interaction.Behaviors>
-                                    <behavior:NumberBoxBindingRefreshBehavior />
-                                </b:Interaction.Behaviors>
-                            </ui:NumberBox>
-                            <ui:TextBlock VerticalAlignment="Center" Text="{i18n:T 最小缩放等级}" TextWrapping="Wrap" />
-                        </DockPanel>
-                        <DockPanel Margin="0,6,0,0">
-                            <ui:NumberBox Style="{StaticResource GeminiNumber}"
-                                          AutomationProperties.Name="{i18n:T 最大缩放等级}"
-                                          Minimum="{Binding Config.TpConfig.Gemini.MinZoomLevel, Mode=OneWay, FallbackValue=1}"
-                                          Maximum="6"
-                                          Value="{Binding Config.TpConfig.Gemini.MaxZoomLevel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                                <b:Interaction.Behaviors>
-                                    <behavior:NumberBoxBindingRefreshBehavior />
-                                </b:Interaction.Behaviors>
-                            </ui:NumberBox>
-                            <ui:TextBlock VerticalAlignment="Center" Text="{i18n:T 最大缩放等级}" TextWrapping="Wrap" />
-                        </DockPanel>
-                        <TextBlock Margin="0,4,0,0"
-                                   Style="{StaticResource GeminiHint}"
-                                   Text="{i18n:T 等级越大，显示的地图范围越广。请开启下方的地图缩放。}" />
-
-                        <DockPanel Margin="0,12,0,0">
-                            <ui:ToggleSwitch DockPanel.Dock="Right"
-                                             Margin="12,0,0,0"
-                                             AutomationProperties.Name="{i18n:T 小幅缩放优先使用滚轮}"
-                                             IsChecked="{Binding Config.TpConfig.Gemini.EnableWheelZoom, Mode=TwoWay}" />
-                            <ui:TextBlock VerticalAlignment="Center" Text="{i18n:T 小幅缩放优先使用滚轮}" TextWrapping="Wrap" />
-                        </DockPanel>
-                        <DockPanel Margin="0,6,0,0" IsEnabled="{Binding Config.TpConfig.Gemini.EnableWheelZoom}">
-                            <ui:NumberBox Style="{StaticResource GeminiNumber}"
-                                          AutomationProperties.Name="{i18n:T 滚轮缩放最大差值}"
-                                          Minimum="0.1"
-                                          Maximum="2.5"
-                                          Value="{Binding Config.TpConfig.Gemini.WheelZoomMaxDelta, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                                <b:Interaction.Behaviors>
-                                    <behavior:NumberBoxBindingRefreshBehavior />
-                                </b:Interaction.Behaviors>
-                            </ui:NumberBox>
+                            <ComboBox DockPanel.Dock="Right" Margin="12,0,0,0" MinWidth="126"
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{i18n:T 自适应学习强度}"
+                                      SelectedIndex="{Binding Config.TpConfig.Gemini.LearningLevel, Mode=TwoWay}">
+                                <ComboBoxItem Content="Low" />
+                                <ComboBoxItem Content="Medium" />
+                                <ComboBoxItem Content="High" />
+                                <ComboBoxItem Content="XHigh" />
+                                <ComboBoxItem Content="Max" />
+                                <ComboBoxItem Content="Persistent" />
+                            </ComboBox>
                             <StackPanel>
-                                <ui:TextBlock Text="{i18n:T 滚轮缩放最大差值}" TextWrapping="Wrap" />
-                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 缩放等级差超过此值时拖动滑块。}" />
+                                <ui:TextBlock Text="{i18n:T 自适应学习强度}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 档位越高，适应耗时变化越快，预计落地时检测越频繁。日常推荐 Medium。}" />
                             </StackPanel>
                         </DockPanel>
-
-                        <DockPanel Margin="0,12,0,0">
-                            <ui:TextBlock DockPanel.Dock="Right"
-                                          Margin="12,0,0,0"
-                                          FontTypography="BodyStrong"
-                                          Text="{Binding Config.TpConfig.Gemini.RecognitionDelayScale, StringFormat={}{0:F1}×}" />
-                            <ui:TextBlock Text="{i18n:T 识别等待倍率}" TextWrapping="Wrap" />
-                        </DockPanel>
-                        <TextBlock Style="{StaticResource GeminiHint}"
-                                   Text="{i18n:T 开图或切区后画面加载较慢时可调高。键鼠操作间隔沿用下方的通用设置。}" />
-                        <Slider AutomationProperties.Name="{i18n:T 识别等待倍率}"
-                                Minimum="0.2"
-                                Maximum="3"
-                                TickFrequency="0.2"
-                                SmallChange="0.2"
-                                LargeChange="0.4"
-                                IsSnapToTickEnabled="True"
-                                Value="{Binding Config.TpConfig.Gemini.RecognitionDelayScale, Mode=TwoWay}" />
 
                         <DockPanel Margin="0,12,0,0">
                             <ui:ToggleSwitch DockPanel.Dock="Right"
@@ -1464,16 +1403,6 @@
                             <StackPanel>
                                 <ui:TextBlock Text="{i18n:T 允许拖图时鼠标移出游戏窗口}" TextWrapping="Wrap" />
                                 <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 窗口模式下可减少拖动次数，鼠标限于当前显示器。}" />
-                            </StackPanel>
-                        </DockPanel>
-                        <DockPanel Margin="0,12,0,0">
-                            <ui:ToggleSwitch DockPanel.Dock="Right"
-                                             Margin="12,0,0,0"
-                                             AutomationProperties.Name="{i18n:T 快速打开大地图}"
-                                             IsChecked="{Binding Config.TpConfig.Gemini.UseFastOpenMap, Mode=TwoWay}" />
-                            <StackPanel>
-                                <ui:TextBlock Text="{i18n:T 快速打开大地图}" TextWrapping="Wrap" />
-                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 配合聊天键、小地图和开图键加速开图。若开图失败，请关闭此项。}" />
                             </StackPanel>
                         </DockPanel>
                         <DockPanel Margin="0,12,0,0">
@@ -1489,12 +1418,22 @@
 
                         <ui:Button Margin="0,16,0,4"
                                    HorizontalAlignment="Left"
-                                   Command="{Binding ResetGeminiTeleportCommand}"
-                                   Icon="{ui:SymbolIcon ArrowReset24}">
-                            <TextBlock Text="{i18n:T 恢复基米默认参数}" TextWrapping="Wrap" />
+                                   Command="{Binding ClearGeminiLearningCommand}">
+                            <TextBlock Text="{i18n:T 仅清除学习数据}" TextWrapping="Wrap" />
                         </ui:Button>
                         <TextBlock Style="{StaticResource GeminiHint}"
-                                   Text="{i18n:T 同时重置自动学习的耗时估计。基米传送开关和通用设置保持不变。}" />
+                                   Text="{i18n:T 从下一次传送开始重新学习，保留当前档位和个人设置。}" />
+                        <TextBlock Margin="0,12,0,0" Style="{StaticResource GeminiHint}"
+                                   Visibility="{Binding Config.TpConfig.Gemini.HasLegacyOverrides, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                   Text="{i18n:T 旧版缩放、滚轮、识别延时或开图设置仍在生效。恢复默认参数可清除这些限制。}" />
+                        <ui:Button Margin="0,12,0,4"
+                                   HorizontalAlignment="Left"
+                                   Command="{Binding ResetGeminiTeleportCommand}"
+                                   Icon="{ui:SymbolIcon ArrowReset24}">
+                            <TextBlock Text="{i18n:T 恢复哈基米默认参数}" TextWrapping="Wrap" />
+                        </ui:Button>
+                        <TextBlock Style="{StaticResource GeminiHint}"
+                                   Text="{i18n:T 同时清除自适应学习数据。哈基米传送开关和通用设置保持不变。}" />
                     </StackPanel>
                 </ui:CardExpander>
                 <Grid Margin="16">

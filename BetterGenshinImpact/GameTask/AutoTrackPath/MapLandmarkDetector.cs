@@ -49,7 +49,7 @@ internal static class MapLandmarkDetector
 
     public static List<MapLandmark> Detect(Mat gray) => DetectCore(gray, 1);
 
-    // 仅基米传送并行粗筛，最多使用一半逻辑核心，避免抢占游戏和截图线程。
+    // 仅哈基米传送并行粗筛，最多使用一半逻辑核心，避免抢占游戏和截图线程。
     internal static List<MapLandmark> DetectParallel(Mat gray) => DetectCore(gray, Math.Min(4, Environment.ProcessorCount / 2));
 
     // 捕获层已将高分辨率截图等比归一化，保留实际视口宽高。

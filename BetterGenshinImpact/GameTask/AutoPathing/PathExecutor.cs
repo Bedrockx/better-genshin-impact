@@ -671,7 +671,7 @@ public partial class PathExecutor
         bool useGeminiTeleport, bool fetchingDispatch, string? country)
     {
         bool checkRewards = !fetchingDispatch && !string.IsNullOrEmpty(country) && country != "无";
-        // 常规传送沿用预开图。基米需要在主界面并行读取小地图，仅在确实检查派遣时才提前开图。
+        // 常规传送沿用预开图。哈基米需要在主界面并行读取小地图，仅在确实检查派遣时才提前开图。
         return (!useGeminiTeleport || checkRewards, checkRewards);
     }
 

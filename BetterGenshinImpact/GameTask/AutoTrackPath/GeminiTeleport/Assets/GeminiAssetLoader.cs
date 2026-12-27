@@ -6,7 +6,7 @@ using OpenCvSharp;
 namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>
-/// 基米传送识别素材加载器（从主程序目录读取 1080p 模板并在宽度 &lt; 1920 时等比缩小）。
+/// 哈基米传送识别素材加载器（从主程序目录读取 1080p 模板并在宽度 &lt; 1920 时等比缩小）。
 /// </summary>
 internal static class GeminiAssetLoader
 {

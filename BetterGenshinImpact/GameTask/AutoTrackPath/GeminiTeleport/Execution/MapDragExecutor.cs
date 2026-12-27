@@ -29,7 +29,25 @@ internal readonly record struct DragLocateResult(
     bool UsedWarm = false,
     bool UsedLocal = false,
     bool UsedLandmarks = false,
-    bool Retried = false);
+    bool Retried = false,
+    double? MeasuredZoom = null,
+    bool ZoomChanged = false)
+{
+    internal bool AllowsPredictionAt(double zoom) => !ZoomChanged
+        && (MeasuredZoom is not double measured || Math.Abs(measured - zoom) <= 1e-6);
+}
+
+// 拖后比例异常时还会复读滑块。等本段的读数都齐了再学习，避免回滚此前可信段或本段耗时。
+internal readonly record struct DragGeometrySample(
+    string MapName, double Zoom, bool StartVerified, DragLocateResult End, bool LowContrast,
+    double Travel, double Actual, double Error, double Slope, double Predicted)
+{
+    internal bool TryRecord(TeleportCostCalibration calibration, double cosine, double finalZoom)
+        => End.MeasuredZoom is >= 1 and <= 6
+           && Math.Abs(End.MeasuredZoom.Value - Zoom) <= 1e-6 && Math.Abs(finalZoom - Zoom) <= 1e-6
+           && MapDragExecutor.RecordDragGeometry(calibration, MapName, Zoom, StartVerified, End,
+               LowContrast, cosine, Travel, Actual, Error);
+}
 
 internal sealed record DragStepOutcome(
     bool Succeeded,
@@ -44,7 +62,9 @@ internal sealed record DragStepOutcome(
     bool UsedDeadReckon = false,
     Rect VerifiedRect = default,
     DynamicBigMapOcclusions? Occlusions = null,
-    bool SkippedLocateBeforePostZoom = false);
+    bool SkippedLocateBeforePostZoom = false,
+    double? MeasuredZoom = null,
+    DragGeometrySample? Geometry = null);
 
 /// <summary>
 /// 大地图单段拖动执行器：
@@ -72,9 +92,6 @@ internal sealed class MapDragExecutor
     private const double DefaultHighZoomDeadzonePx = 63.0;
     private const double DefaultNonTeyvatSlope = 0.96;
     private const double DefaultNonTeyvatDeadzonePx = 63.0;
-
-    private static readonly object EfficiencyLock = new();
-    private static readonly Dictionary<string, double> MapSlopeRatios = new(StringComparer.Ordinal);
 
     private readonly GeminiRuntime _runtime;
     private readonly double _effectiveMapScaleFactor;
@@ -105,23 +122,13 @@ internal sealed class MapDragExecutor
         _delays = delays;
     }
 
-    public static double CurrentEfficiencyRatio => GetEfficiencyRatio(MapTypes.Teyvat.ToString());
-
     internal static bool IsHighZoomDrag(double zoomLevel) => zoomLevel >= HighZoomThreshold;
 
-    public static double GetEfficiencyRatio(string mapName, double zoomLevel = 4.4)
-        => GetDragPhysics(mapName, zoomLevel).Slope;
-
-    public static (double Slope, double DeadzonePx) GetDragPhysics(string mapName, double zoomLevel = 4.4)
+    public static (double Slope, double DeadzonePx) GetDragPhysics(string mapName, double zoomLevel = 4.4,
+        GeminiGeometry? geometry = null)
     {
         var (key, defaultSlope, deadzonePx, _, _) = GetPhysicsProfile(mapName, zoomLevel);
-        lock (EfficiencyLock)
-        {
-            double slope = !string.IsNullOrEmpty(key) && MapSlopeRatios.TryGetValue(key, out double ratio)
-                ? ratio
-                : defaultSlope;
-            return (slope, deadzonePx);
-        }
+        return ((geometry ?? GeminiGeometry.Default).GetSlope(key, defaultSlope, zoomLevel), deadzonePx);
     }
 
     private static (string Key, double DefaultSlope, double DeadzonePx, double MinClamp, double MaxClamp) GetPhysicsProfile(
@@ -132,7 +139,7 @@ internal sealed class MapDragExecutor
         {
             return IsHighZoomDrag(zoomLevel)
                 ? ("Teyvat:high", DefaultHighZoomSlope, DefaultHighZoomDeadzonePx, 0.86, 1.12)
-                : ("Teyvat", DefaultLowZoomSlope, DefaultLowZoomDeadzonePx, 0.78, 1.08);
+                : (nameof(MapTypes.Teyvat), DefaultLowZoomSlope, DefaultLowZoomDeadzonePx, GeminiGeometry.TeyvatLowMin, GeminiGeometry.TeyvatLowMax);
         }
 
         if (string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal))
@@ -163,6 +170,7 @@ internal sealed class MapDragExecutor
         double needWorldDy,
         IReadOnlyList<Point2d> failedStarts1080P,
         Func<string, Point2f, double, double, double, bool, bool, ImageRegion?, DragLocateResult> locateCenterWithPrior,
+        bool startVerified,
         TeleportProbeSession? probe = null,
         Point2f? finalTargetWorld = null,
         bool canDeadReckon = false,
@@ -178,7 +186,7 @@ internal sealed class MapDragExecutor
         double needDx1080 = _effectiveMapScaleFactor * needWorldDx / effectiveZoom;
         double needDy1080 = _effectiveMapScaleFactor * needWorldDy / effectiveZoom;
         double needLen1080 = Math.Sqrt(needDx1080 * needDx1080 + needDy1080 * needDy1080);
-        var (slope, deadzonePx) = GetDragPhysics(mapName, currentZoom);
+        var (slope, deadzonePx) = GetDragPhysics(mapName, currentZoom, _settings.Geometry);
         double compensatedLen1080 = needLen1080 > 1e-3 ? needLen1080 / slope + deadzonePx : 0;
         double compFactor = needLen1080 > 1e-3 ? compensatedLen1080 / needLen1080 : 1.0;
         double compensatedDx1080 = needDx1080 * compFactor;
@@ -269,7 +277,7 @@ internal sealed class MapDragExecutor
         }
 
         long dragStart = Stopwatch.GetTimestamp();
-        double beforeBrakeMs = 0, movingMs = 0, settleMs = 0, locateMs = 0;
+        double beforeBrakeMs = 0, movingMs = 0, settleMs = 0, locateMs = 0, verifiedMs = 0;
         bool settledOnce = false;
         MoveTo1080P(startPt.X, startPt.Y, realRect);
         await PreciseDelayHelper.DelayAsync(_runtime, preHold, _ct);
@@ -462,6 +470,8 @@ internal sealed class MapDragExecutor
                                 lowContrast: lowContrast,
                                 isUndergroundDarkened: isUndergroundDarkened);
                             using var stableRetryFrame = retryFrame;
+                            // 覆盖第一次结果前保留变档证据。再次失读时不能按旧档继续盲拖。
+                            allowDeadReckonNow &= locateResult.AllowsPredictionAt(currentZoom);
                             locateResult = locateCenterWithPrior(
                                 mapName,
                                 predictedCenter,
@@ -478,6 +488,7 @@ internal sealed class MapDragExecutor
                         ? IsSampleRangeWithin(settledSamples, settledSamples.Length, LowContrastRange)
                         : lowContrast;
 
+                    verifiedMs = Stopwatch.GetElapsedTime(dragEndTick).TotalMilliseconds;
                     await HoldBrakeAsync(dragEndTick);
                 }
             }
@@ -524,6 +535,11 @@ internal sealed class MapDragExecutor
             ? 1.0
             : (rawExpectedWorldDx * actualDx + rawExpectedWorldDy * actualDy) / (rawExpectedWorldDist * actualWorldDist);
         double jumpFromPred = recognizedCenter.DistanceTo(predictedCenter);
+        if (locateResult.Found && !locateResult.UsedDeadReckon && locateResult.MeasuredZoom is not (>= 1 and <= 6))
+            throw new MapPositionNotRecognizedException("拖动定位帧缺少有效缩放档位");
+
+        // 如果已经观测到档位改变，旧档投影也不能再作为盲拖依据。
+        allowDeadReckonNow &= locateResult.AllowsPredictionAt(currentZoom);
         var locationStatus = ClassifyDragLocation(locateResult, allowDeadReckonNow, isTeyvatMap, lowContrastLanding,
             rawExpectedWorldDist, actualWorldDist, ratio, cosine, jumpFromPred);
         if (locationStatus == DragLocationStatus.DeadReckon)
@@ -546,7 +562,7 @@ internal sealed class MapDragExecutor
                 1.0,
                 startPt,
                 UsedDeadReckon: true,
-                Occlusions: locateResult.Occlusions);
+                Occlusions: locateResult.Occlusions, MeasuredZoom: locateResult.MeasuredZoom);
         }
 
         if (locationStatus == DragLocationStatus.NoMotion)
@@ -567,7 +583,7 @@ internal sealed class MapDragExecutor
                 ratio,
                 cosine,
                 startPt,
-                Occlusions: locateResult.Occlusions);
+                Occlusions: locateResult.Occlusions, MeasuredZoom: locateResult.MeasuredZoom);
         }
 
         if (locationStatus != DragLocationStatus.Located)
@@ -578,30 +594,17 @@ internal sealed class MapDragExecutor
                 : $"拖动后定位坐标异常跳跃(dist={jumpFromPred:0}, ratio={ratio:0.00}, cos={cosine:0.00})");
         }
 
+        DragGeometrySample? geometry = null;
         if (settledOnce && !locateResult.Retried)
         {
-            _runtime.Calibration.RecordDrag(beforeBrakeMs, movingMs, settleMs, steps);
+            double actualPx = actualWorldDist * _effectiveMapScaleFactor / effectiveZoom;
+            double errorPx = jumpFromPred * _effectiveMapScaleFactor / effectiveZoom;
+            geometry = new DragGeometrySample(mapName, currentZoom, startVerified, locateResult, lowContrastLanding,
+                dragLenPx, actualPx, errorPx, slope, predScale * dragLenPx);
+            _runtime.Calibration.RecordDrag(beforeBrakeMs, movingMs, settleMs, steps, verifiedMs);
             if (locateResult.UsedLandmarks || locateResult.UsedWarm || locateResult.UsedLocal)
             {
                 _runtime.Calibration.RecordLocalLocate(locateMs);
-            }
-        }
-
-        // 8. 正常有效移动：分地图与缩放档 EMA 自校准仿射斜率
-        var (effKey, defaultSlope, dzPx, minClamp, maxClamp) = GetPhysicsProfile(mapName, currentZoom);
-        if (!string.IsNullOrEmpty(effKey) && dragLenPx >= dzPx + 120.0 && cosine >= 0.88)
-        {
-            double actualPx = actualWorldDist * _effectiveMapScaleFactor / effectiveZoom;
-            double measuredSlope = actualPx / Math.Max(80.0, dragLenPx - dzPx);
-            if (measuredSlope >= minClamp && measuredSlope <= maxClamp)
-            {
-                lock (EfficiencyLock)
-                {
-                    bool hasPrior = MapSlopeRatios.TryGetValue(effKey, out double cur);
-                    double alpha = !hasPrior && dragLenPx > 350.0 ? 0.50 : 0.25;
-                    double baseSlope = hasPrior ? cur : defaultSlope;
-                    MapSlopeRatios[effKey] = Math.Clamp(baseSlope * (1.0 - alpha) + measuredSlope * alpha, minClamp, maxClamp);
-                }
             }
         }
 
@@ -631,7 +634,42 @@ internal sealed class MapDragExecutor
             startPt,
             UsedDeadReckon: false,
             VerifiedRect: locateResult.VerifiedRect,
-            Occlusions: locateResult.Occlusions);
+            Occlusions: locateResult.Occlusions,
+            MeasuredZoom: locateResult.MeasuredZoom,
+            Geometry: geometry);
+    }
+
+    internal void RecordConfirmedGeometry(DragStepOutcome outcome, double finalZoom)
+    {
+        if (outcome.Geometry is not { } segment) return;
+        bool eligible = segment.TryRecord(_runtime.Calibration, outcome.Cosine, finalZoom);
+        if (_settings.DebugProbeMode)
+        {
+            // eligible 只表示本段通过斜率筛选。整次传送失败、中断、重试或重置时不会发布。
+            _logger.LogDebug(
+                "[GeminiGeometry] map={Map} zoom={Zoom:0.000} slope={Slope:0.0000} travel={Travel:0.0} predicted={Predicted:0.0} actual={Actual:0.0} error={Error:0.0} eligible={Eligible} measured={Measured:0.000} final={Final:0.000}",
+                segment.MapName, segment.Zoom, segment.Slope, segment.Travel, segment.Predicted, segment.Actual, segment.Error,
+                eligible, segment.End.MeasuredZoom, finalZoom);
+        }
+    }
+
+    // 只有两端都可靠才能按本段位移学习斜率和余量。盲拖后的首次真定位只恢复锚点，仍然记录耗时。
+    internal static bool RecordDragGeometry(TeleportCostCalibration calibration, string mapName, double zoom,
+        bool startVerified, DragLocateResult end, bool lowContrast, double cosine, double dragLenPx,
+        double actualPx, double errorPx)
+    {
+        if (!startVerified || !end.Found || end.UsedDeadReckon || end.Retried || end.ZoomChanged || lowContrast
+            || zoom is not (>= 1 and <= 6) || !double.IsFinite(cosine) || cosine < .88
+            || !double.IsFinite(actualPx) || actualPx <= 0 || !double.IsFinite(dragLenPx) || dragLenPx <= 0)
+            return false;
+
+        if (mapName == nameof(MapTypes.Teyvat)) calibration.RecordPredictionError(errorPx);
+        var (key, initial, deadzone, min, max) = GetPhysicsProfile(mapName, zoom);
+        if (string.IsNullOrEmpty(key) || dragLenPx < deadzone + 120) return false;
+        double measured = actualPx / (dragLenPx - deadzone);
+        if (measured < min || measured > max) return false;
+        calibration.RecordGeometry(s => s.WithSlope(key, initial, measured, dragLenPx, zoom));
+        return true;
     }
 
     internal static bool CanUseBlindDrag(bool canDeadReckon, bool isUndergroundDarkened, bool movedOrUnknown,

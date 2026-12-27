@@ -1,5 +1,6 @@
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Model.Area.Converter;
 using BetterGenshinImpact.Helpers;
 using System;
 using System.Diagnostics;
@@ -91,8 +92,11 @@ internal static class FastInputHelper
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        runtime.EnsureActive();
-        region.Move();
+        // 沿用 Region.Move 的坐标换算，输入始终发给启动时的绑定。
+        var target = ConvertRes<DesktopRegion>.ConvertPositionToTargetRegion(0, 0, region.Width, region.Height, region);
+        runtime.Input.Foreground.Mouse.MoveMouseTo(
+            (target.X + target.Width * .5) * 65535 / target.TargetRegion.Width,
+            (target.Y + target.Height * .5) * 65535 / target.TargetRegion.Height);
         if (preDownMs > 0)
         {
             await PreciseDelayHelper.DelayAsync(runtime, preDownMs, ct);

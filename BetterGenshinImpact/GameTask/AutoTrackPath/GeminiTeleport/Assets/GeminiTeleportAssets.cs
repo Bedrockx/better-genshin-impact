@@ -10,7 +10,7 @@ using System.Drawing;
 namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>
-/// 基米传送专属识别资产，按 (程序目录, 捕获分辨率) 缓存。
+/// 哈基米传送专属识别资产，按 (程序目录, 捕获分辨率) 缓存。
 /// 自持 5 个核心界面模板，同时转发宿主 <see cref="QuickTeleportAssets"/> 的选点图标列表。
 /// </summary>
 internal sealed class GeminiTeleportAssets

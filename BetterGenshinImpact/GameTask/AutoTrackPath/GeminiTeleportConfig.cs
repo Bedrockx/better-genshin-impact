@@ -1,21 +1,38 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using BetterGI.Plugin.GeminiTeleport;
 using System;
 
 namespace BetterGenshinImpact.GameTask.AutoTrackPath;
 
-/// <summary>基米传送专用配置，数值在通知界面和触发保存前统一规范化。</summary>
+/// <summary>哈基米传送专用配置，数值在通知界面和触发保存前统一规范化。</summary>
 public sealed partial class GeminiTeleportConfig : ObservableObject
 {
     internal const double MinDelayScale = 0.2;
     internal const double DefaultDelayScale = 1;
     internal const double MaxDelayScale = 3;
-    internal const double DefaultCostSwitchAreaMs = 595;
+    // 同图切区按拖动解锁归一。各项是初次规划的报价，不直接改变操作等待。
+    internal const double DefaultCostSwitchAreaMs = 780;
     internal const double DefaultCostZoomSliderBaseMs = 280;
     internal const double DefaultCostZoomWheelBaseMs = 80;
-    internal const double DefaultCostDragFixedMs = 215;
-    internal const double DefaultCostDragMsPer100Px = 10;
+    internal const double DefaultCostDragFixedMs = 290;
+    internal const double DefaultCostDragMsPer100Px = 8.5;
     internal const double DefaultCostLocalLocateMs = 55;
     internal const double DefaultCostSecondarySelectMs = 595;
+
+    // 与设置页的 Low、Medium、High、XHigh、Max、Persistent 顺序一致。未知档位回退到日常默认档。
+    private int _learningLevel = 1;
+    public int LearningLevel
+    {
+        get => _learningLevel;
+        set => SetProperty(ref _learningLevel, value is >= 0 and <= 5 ? value : 1);
+    }
+
+    private GeminiLearningState _learning = new();
+    public GeminiLearningState Learning
+    {
+        get => _learning;
+        set => SetProperty(ref _learning, value ?? new());
+    }
 
     private double _minZoomLevel = 1;
     private double _maxZoomLevel = 6;
@@ -130,14 +147,39 @@ public sealed partial class GeminiTeleportConfig : ObservableObject
 
     // 旧传送尚未结束时也可重置。发布耗时样本前须在同一锁下核对快照版本。
     internal object CalibrationLock { get; } = new();
+    internal GeminiGeometry Geometry { get; set; } = new();
+    internal TeleportCostCalibration.SlowSamples SlowCosts { get; private set; } = new();
     internal int ResetVersion { get; private set; }
+
+    [System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+    public bool HasLegacyOverrides => MinZoomLevel != 1 || MaxZoomLevel != 6 || !EnableWheelZoom ||
+        WheelZoomMaxDelta != 1.1 || RecognitionDelayScale != DefaultDelayScale || UseFastOpenMap;
+
+    public void ResetLearning()
+    {
+        lock (CalibrationLock)
+        {
+            ResetVersion++;
+            Learning = new();
+            Geometry = new();
+            SlowCosts = new();
+            CostSwitchAreaMs = DefaultCostSwitchAreaMs;
+            CostZoomSliderBaseMs = DefaultCostZoomSliderBaseMs;
+            CostZoomWheelBaseMs = DefaultCostZoomWheelBaseMs;
+            CostDragFixedMs = DefaultCostDragFixedMs;
+            CostDragMsPer100Px = DefaultCostDragMsPer100Px;
+            CostLocalLocateMs = DefaultCostLocalLocateMs;
+            CostSecondarySelectMs = DefaultCostSecondarySelectMs;
+        }
+    }
 
     public void Reset()
     {
         lock (CalibrationLock)
         {
-            ResetVersion++;
+            ResetLearning();
             var defaults = new GeminiTeleportConfig();
+            LearningLevel = defaults.LearningLevel;
             MinZoomLevel = defaults.MinZoomLevel;
             MaxZoomLevel = defaults.MaxZoomLevel;
             RecognitionDelayScale = defaults.RecognitionDelayScale;
@@ -147,13 +189,7 @@ public sealed partial class GeminiTeleportConfig : ObservableObject
             UseFastOpenMap = defaults.UseFastOpenMap;
             UseLandmarkPositioning = defaults.UseLandmarkPositioning;
             DebugProbeMode = defaults.DebugProbeMode;
-            CostSwitchAreaMs = defaults.CostSwitchAreaMs;
-            CostZoomSliderBaseMs = defaults.CostZoomSliderBaseMs;
-            CostZoomWheelBaseMs = defaults.CostZoomWheelBaseMs;
-            CostDragFixedMs = defaults.CostDragFixedMs;
-            CostDragMsPer100Px = defaults.CostDragMsPer100Px;
-            CostLocalLocateMs = defaults.CostLocalLocateMs;
-            CostSecondarySelectMs = defaults.CostSecondarySelectMs;
+            OnPropertyChanged(nameof(HasLegacyOverrides));
         }
     }
 

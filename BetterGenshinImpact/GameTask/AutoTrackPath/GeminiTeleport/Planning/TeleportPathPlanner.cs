@@ -14,6 +14,7 @@ internal enum RouteStrategyKind
     DirectDrag,
     ZoomAndDrag,
     SwitchAreaThenPlan,
+    RecenterAndClick,
 }
 
 internal sealed record CostModelParams(
@@ -28,40 +29,79 @@ internal sealed record CostModelParams(
     double WheelZoomPerNotch,
     GeminiDelayProfile DelayProfile,
     double DragEfficiencyRatio,
-    double CostSecondarySelectMs = GeminiTeleportSettings.DefaultCostSecondarySelectMs)
+    double CostSecondarySelectMs = GeminiTeleportSettings.DefaultCostSecondarySelectMs,
+    double ShortWheelRecoveryMs = 0, double LongWheelRecoveryMs = 0,
+    double TieRatio = .04, double DragMargin = 0, GeminiGeometry? Geometry = null)
 {
     // 规划与实测使用同一套延时修正。持久化权重始终对应默认档，避免更改倍率后重复计入。
     private static GeminiDelayProfile Default => GeminiDelayProfile.Default;
 
+    // 选区按下之前有两次按下前等待、一次按住和展开等待。第二次按住与收起抽屉在就绪窗内，
+    // 实际超过窗口的部分已随 RecordSwitch 计入，不能按延时倍率再加一遍。
     internal static double SwitchDelta(GeminiDelayProfile d) =>
         (d.TeyvatDragReadyAfterClickMs - Default.TeyvatDragReadyAfterClickMs)
         + (d.AreaDrawerOpenInitialDelayMs - Default.AreaDrawerOpenInitialDelayMs)
-        + (d.AreaDrawerCloseInitialDelayMs - Default.AreaDrawerCloseInitialDelayMs)
-        + 2.0 * ((d.ClickPreDownMs + d.ClickHoldMs) - (Default.ClickPreDownMs + Default.ClickHoldMs));
+        + 2.0 * (d.ClickPreDownMs - Default.ClickPreDownMs)
+        + (d.ClickHoldMs - Default.ClickHoldMs);
 
+    // 只有快速识别列表、首轮复核成功且无需重选的路径计时，等待的是第二帧复核。
     internal static double SecondaryDelta(GeminiDelayProfile d) =>
-        (d.OptionListPopupDelayMs - Default.OptionListPopupDelayMs)
+        (d.OptionListRetryDelayMs - Default.OptionListRetryDelayMs)
         + ((d.OptionListClickPreDownMs + d.ClickHoldMs) - (Default.OptionListClickPreDownMs + Default.ClickHoldMs));
 
-    internal static double SliderDelta(GeminiDelayProfile d) =>
-        4.0 * (d.OperationStepDelayMs - Default.OperationStepDelayMs)
+    // 滑块按实际要求的最短停稳时间计价。超时只决定何时放弃，不能当作每次都要等待的成本。
+    // 单一权重归一到默认大幅缩放，小幅调整和不回中时分别扣除节省的等待。
+    internal static int SliderDelta(GeminiDelayProfile d, double zoomDelta) =>
+        4 * (d.OperationStepDelayMs - Default.OperationStepDelayMs)
         + (d.SliderPostMoveSettleMs - Default.SliderPostMoveSettleMs)
-        + 0.5 * (d.SliderZoomStableTimeoutLongMs - Default.SliderZoomStableTimeoutLongMs);
+        + (d.GetSliderZoomMinSettleMs(MapZoomExecutor.IsLargeSliderChange(zoomDelta)) - Default.SliderZoomMinSettleLongMs);
 
     internal static double WheelDelta(GeminiDelayProfile d) =>
         (d.WheelPreScrollDelayMs - Default.WheelPreScrollDelayMs) + (d.WheelSettleMs - Default.WheelSettleMs);
 
     internal static double WheelStepsMs(GeminiDelayProfile d, int notches) =>
-        notches * (d.WheelNotchIntervalMs + 1.0);
+        // n 格仅等待 n−1 次，保留默认间隔的常量项以兼容已经校准的基础值。
+        (notches - 1) * d.WheelNotchIntervalMs + notches + Default.WheelNotchIntervalMs;
+
+    internal static int SkippedSliderWait(GeminiDelayProfile d, bool returnCursor) =>
+        returnCursor ? 0 : d.OperationStepDelayMs + d.SliderPostMoveSettleMs;
 
     internal static double DragFixedDelta(GeminiDelayProfile d) =>
         2.0 * (d.DragPreHoldMs - Default.DragPreHoldMs)
         + (d.DragStep0HoldMs - Default.DragStep0HoldMs)
         + (d.DragMinBrakeHoldMs - Default.DragMinBrakeHoldMs);
 
-    internal static double DragDistanceFactor(GeminiDelayProfile d, double steps) =>
-        steps * MapDragExecutor.MoveStepDivisorPx / 100.0
-        * (2.5 * d.DragStepIntervalMs + 5.0) / GeminiTeleportSettings.DefaultCostDragMsPer100Px;
+    // 旧版默认间隔 5 ms、距离权重 10 时每步报价 7 ms，保留这一换算单位。
+    // 等待是每步明确执行一次的成本。换倍率只改变这一项，不按学到的比例打折。
+    private const double DragStepUnits = 7d / 10;
+
+    internal static double DragDistanceMs(GeminiDelayProfile d, double steps, double price)
+    {
+        double overhead = Math.Max(0, price * DragStepUnits - Default.DragStepIntervalMs);
+        return steps * (d.DragStepIntervalMs + overhead);
+    }
+
+    internal static double NormalizeDragDistance(GeminiDelayProfile d, int steps, double movingMs)
+    {
+        double overhead = Math.Max(0, movingMs / steps - d.DragStepIntervalMs);
+        return (Default.DragStepIntervalMs + overhead) / DragStepUnits;
+    }
+}
+
+// 只用于报价，不能替代执行阶段的档位、视口、安全区和遮挡检查。
+internal readonly record struct ClickLocateEstimate(
+    bool DirectReady, bool AfterZoomReady, IReadOnlyDictionary<string, double[]>? CalibratedCenters)
+{
+    // 仅记录首次定位框的中心，用于估计已经能预见的终检回中。不能据此授权点击。
+    internal Point2f? RecenterFrom { get; init; }
+
+    internal double ExtraCost(string? switchedArea, bool afterZoom, double localCost)
+    {
+        bool ready = switchedArea is null
+            ? (afterZoom ? AfterZoomReady : DirectReady)
+            : CalibratedCenters?.ContainsKey(switchedArea) == true;
+        return ready ? 0 : localCost;
+    }
 }
 
 internal sealed record PlanInput(
@@ -86,7 +126,8 @@ internal sealed record PlanInput(
     bool CanUseSecondarySelect = false,
     DynamicBigMapOcclusions? InitialOcclusions = null,
     Point2f? KnownPlayerWorldPos = null,
-    Func<Point2f, double, int?>? EstimateViewportKeyPoints = null);
+    Func<Point2f, double, int?>? EstimateViewportKeyPoints = null,
+    ClickLocateEstimate ClickLocate = default);
 
 internal sealed record PlanCandidate(
     RouteStrategyKind Strategy,
@@ -106,7 +147,7 @@ internal sealed record PlannedRoute(
 /// <summary>
 /// 基于耗时代价模型的最短操作路径规划器，分别计入操作与识别档位相对于默认值的毫秒增量。
 /// 枚举原地直点 / 仅缩放 / 保持缩放直拖 / 先缩小再拖(含单次不回放) / 切区跳板 5 类方案，
-/// 选中期望耗时严格最小的操作路径（末段无二次缩放的拖动兼得 Rect，不再重复计入额外定位代价）。
+/// 在预计耗时相近时优先减少额外交互（末段无二次缩放的拖动兼得 Rect，不再重复计入额外定位代价）。
 /// </summary>
 internal static class TeleportPathPlanner
 {
@@ -126,8 +167,8 @@ internal static class TeleportPathPlanner
             double finish = after ? targetZoom : travelZoom;
             var (dragMs, segments) = EstimateMoveDragPhase(input, travelZoom, finish);
             var cp = input.CostParams;
-            double cost = dragMs + (before ? EstimateZoomCostMs(startZoom, travelZoom, cp) : 0)
-                + (after ? EstimateZoomCostMs(travelZoom, targetZoom, cp) : 0)
+            double cost = dragMs + (before ? EstimateZoomCostMs(startZoom, travelZoom, cp, returnCursor: false) : 0)
+                + (after ? EstimateZoomCostMs(travelZoom, targetZoom, cp, returnCursor: false) : 0)
                 + (after || segments == 0 ? cp.CostLocalLocateMs : 0);
             candidates.Add(new PlanCandidate(
                 before ? RouteStrategyKind.ZoomAndDrag : RouteStrategyKind.DirectDrag,
@@ -148,7 +189,7 @@ internal static class TeleportPathPlanner
         }
 
         candidates.Sort(static (a, b) => a.EstimatedMs.CompareTo(b.EstimatedMs));
-        return new PlannedRoute(candidates[0], candidates);
+        return new PlannedRoute(ChooseStable(candidates, input.CostParams.TieRatio), candidates);
     }
 
     internal static int EstimateRemainingDragSegments(PlanInput input, double finalZoom, bool moveToCenter)
@@ -235,8 +276,6 @@ internal static class TeleportPathPlanner
         if (string.Equals(input.TargetMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
             && input.CountryPositions.Count > 0)
         {
-            PlanCandidate? bestSingleSwitch = null;
-            PlanCandidate? bestSecondarySwitch = null;
             double postSwitchZoom = string.Equals(input.CurrentMapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal)
                 ? input.CurrentZoom
                 : AreaSwitchExecutor.IndependentToTeyvatResetZoom;
@@ -250,7 +289,6 @@ internal static class TeleportPathPlanner
 
                 var countryCenter = new Point2f((float)pos[0], (float)pos[1]);
 
-                var singleSub = new List<PlanCandidate>(6);
                 CollectSingleMapCandidates(
                     input,
                     countryCenter,
@@ -260,19 +298,10 @@ internal static class TeleportPathPlanner
                     useSecondarySelect: false,
                     switchPrefixArea: countryName,
                     switchPrefixMs: switchCost,
-                    singleSub);
-
-                foreach (var sub in singleSub)
-                {
-                    if (bestSingleSwitch is null || sub.EstimatedMs < bestSingleSwitch.EstimatedMs)
-                    {
-                        bestSingleSwitch = sub;
-                    }
-                }
+                    candidates);
 
                 if (canCompeteSecondary)
                 {
-                    var secSub = new List<PlanCandidate>(6);
                     CollectSingleMapCandidates(
                         input,
                         countryCenter,
@@ -282,26 +311,8 @@ internal static class TeleportPathPlanner
                         useSecondarySelect: true,
                         switchPrefixArea: countryName,
                         switchPrefixMs: switchCost,
-                        secSub);
-
-                    foreach (var sub in secSub)
-                    {
-                        if (bestSecondarySwitch is null || sub.EstimatedMs < bestSecondarySwitch.EstimatedMs)
-                        {
-                            bestSecondarySwitch = sub;
-                        }
-                    }
+                        candidates);
                 }
-            }
-
-            if (bestSingleSwitch is not null)
-            {
-                candidates.Add(bestSingleSwitch);
-            }
-
-            if (bestSecondarySwitch is not null)
-            {
-                candidates.Add(bestSecondarySwitch);
             }
         }
 
@@ -321,7 +332,7 @@ internal static class TeleportPathPlanner
         }
 
         candidates.Sort(static (a, b) => a.EstimatedMs.CompareTo(b.EstimatedMs));
-        return new PlannedRoute(candidates[0], candidates);
+        return new PlannedRoute(ChooseStable(candidates, input.CostParams.TieRatio), candidates);
     }
 
     private static void CollectSingleMapCandidates(
@@ -376,9 +387,29 @@ internal static class TeleportPathPlanner
                 input.TargetCountry,
                 currentClickOcclusions))
         {
+            if (switchPrefixArea is null && input.ClickLocate.RecenterFrom is Point2f origin
+                && input.CurrentMapName == input.TargetMapName && input.TargetMapName != nameof(MapTypes.Teyvat))
+            {
+                // 该档位已满足点选条件，但两种投影不一致。沿用终检的回中与定位，
+                // 不用零段直拖重复报价，也不为了绕过分歧而试探其他缩放档位。
+                var (correctionMs, corrections) = EstimateDragPhaseCostMs(
+                    input, origin, startZoom, 1, cp, currentClickOcclusions, centerArrivalPx: 0);
+                sink.Add(new PlanCandidate(
+                    RouteStrategyKind.RecenterAndClick,
+                    correctionMs + (corrections > 0 ? 0 : locateCost) + clickExtraMs,
+                    DragSegments: corrections,
+                    ZoomCount: 0,
+                    SwitchAreaName: null,
+                    FirstTravelZoom: null,
+                    FinalZoom: startZoom,
+                    Description: $"终检回中后点选(z={startZoom:0.00}){secSuffix}",
+                    UseSecondarySelect: useSecondarySelect));
+                return;
+            }
+
             sink.Add(new PlanCandidate(
                 WrapKind(RouteStrategyKind.DirectClick),
-                switchBeforeDirectClickMs + locateCost + clickExtraMs,
+                switchBeforeDirectClickMs + input.ClickLocate.ExtraCost(switchPrefixArea, false, locateCost) + clickExtraMs,
                 DragSegments: 0,
                 ZoomCount: 0,
                 SwitchAreaName: switchPrefixArea,
@@ -411,10 +442,10 @@ internal static class TeleportPathPlanner
                     input.TargetCountry,
                     clickZoomOcclusions))
             {
-                double zoomCost = EstimateZoomCostMs(startZoom, targetZoom, cp);
+                double zoomCost = EstimateZoomCostMs(startZoom, targetZoom, cp, returnCursor: false);
                 sink.Add(new PlanCandidate(
                     WrapKind(RouteStrategyKind.ZoomOnly),
-                    switchBeforeDirectClickMs + zoomCost + locateCost + clickExtraMs,
+                    switchBeforeDirectClickMs + zoomCost + input.ClickLocate.ExtraCost(switchPrefixArea, true, locateCost) + clickExtraMs,
                     DragSegments: 0,
                     ZoomCount: 1,
                     SwitchAreaName: switchPrefixArea,
@@ -462,7 +493,7 @@ internal static class TeleportPathPlanner
                 needPostZoom > 0 ? clickZoomOcclusions : currentClickOcclusions);
 
             double postZoomCost = needPostZoom > 0
-                ? EstimateZoomCostMs(startZoom, clickMaxZoom, cp)
+                ? EstimateZoomCostMs(startZoom, clickMaxZoom, cp, returnCursor: false)
                 : 0;
             double finalZoom = needPostZoom > 0 ? clickMaxZoom : startZoom;
             // 无后置缩放且存在拖动时，末段刹车内直接取 Rect，免除额外 FinalRectVerify
@@ -487,7 +518,7 @@ internal static class TeleportPathPlanner
             if (startZoom < clickMaxZoom - 0.15)
             {
                 double travelZoom = clickMaxZoom;
-                double preZoomCost = EstimateZoomCostMs(startZoom, travelZoom, cp);
+                double preZoomCost = EstimateZoomCostMs(startZoom, travelZoom, cp, returnCursor: false);
                 double overlappedZoomMs = Math.Min(preZoomCost, teyvatSwitchDragLockWindowMs);
                 var (dragCost, segments) = EstimateDragPhaseCostMs(
                     input,
@@ -515,7 +546,7 @@ internal static class TeleportPathPlanner
                 && Math.Abs(startZoom - input.MaxAllowedZoom) > input.PrecisionThreshold)
             {
                 double travelZoom = input.MaxAllowedZoom;
-                double preZoomCost = EstimateZoomCostMs(startZoom, travelZoom, cp);
+                double preZoomCost = EstimateZoomCostMs(startZoom, travelZoom, cp, returnCursor: false);
                 double overlappedZoomMs = Math.Min(preZoomCost, teyvatSwitchDragLockWindowMs);
                 double effTravel = TeleportClickSafeZone.GetEffectiveZoom(input.TargetMapName, travelZoom);
                 double effClick = TeleportClickSafeZone.GetEffectiveZoom(input.TargetMapName, clickMaxZoom);
@@ -527,7 +558,7 @@ internal static class TeleportPathPlanner
                     postZoomScale,
                     cp,
                     clickZoomOcclusions);
-                double backZoomCost = EstimateZoomCostMs(travelZoom, clickMaxZoom, cp);
+                double backZoomCost = EstimateZoomCostMs(travelZoom, clickMaxZoom, cp, returnCursor: false);
 
                 sink.Add(new PlanCandidate(
                     WrapKind(RouteStrategyKind.ZoomAndDrag),
@@ -564,7 +595,7 @@ internal static class TeleportPathPlanner
         double safeOffset = centerArrivalPx is double centerRadius
             ? Math.Min(centerRadius, Math.Max(0, rawDist - 5.01))
             : TeleportClickSafeZone.ComputeDragTargetOffset(
-                rawDx, rawDy, safeMarginPx: 90.0, country: input.TargetCountry,
+                rawDx, rawDy, safeMarginPx: 90.0 + cp.DragMargin, country: input.TargetCountry,
                 postZoomScale: postZoomScale, dynamicOcclusions: dynamicOcclusions);
 
         int? landingKeyPoints = null;
@@ -581,7 +612,7 @@ internal static class TeleportPathPlanner
         }
 
         double scale = needDist / rawDist;
-        var (slope, deadzone) = MapDragExecutor.GetDragPhysics(input.TargetMapName, travelZoom);
+        var (slope, deadzone) = MapDragExecutor.GetDragPhysics(input.TargetMapName, travelZoom, cp.Geometry);
         var (segments, avgSegPx) = DragRunwayPlanner.EstimateDragSegments(
             rawDx * scale,
             rawDy * scale,
@@ -603,9 +634,9 @@ internal static class TeleportPathPlanner
             avgSegPx / MapDragExecutor.MoveStepDivisorPx,
             3.0,
             MapDragExecutor.MaxMoveSteps);
-        double perSegMs = dragFixedMs + CostModelParams.DragDistanceFactor(d, effectiveSteps) * cp.CostDragMsPer100Px;
-        // 拆成多段短拖会产生额外的停稳/定位与回位换手开销；计入段间惩罚使规划器在一步可行时明确倾向单步长拖。
-        double multiSegmentPenaltyMs = segments > 1 ? (segments - 1) * (cp.CostLocalLocateMs + 35.0) : 0;
+        double perSegMs = dragFixedMs + CostModelParams.DragDistanceMs(d, effectiveSteps, cp.CostDragMsPer100Px);
+        // 拖动固定项已包含定位超出刹车的时间，段间只保留一次换手开销。
+        double multiSegmentPenaltyMs = segments > 1 ? (segments - 1) * 35.0 : 0;
         double lowFeaturePenaltyMs = landingKeyPoints switch
         {
             < BigMapRegionMatcher.CriticalLowTeyvatViewportKeyPoints => 1200.0,
@@ -647,25 +678,42 @@ internal static class TeleportPathPlanner
         return (safeOffset, landingKeyPoints);
     }
 
-    public static double EstimateZoomCostMs(double fromZoom, double toZoom, CostModelParams cp)
+    // 仅在最快方案附近比较，避免两两比较造成容差逐项累积。
+    internal static PlanCandidate ChooseStable(IReadOnlyList<PlanCandidate> sorted, double tieRatio)
+    {
+        static int Steps(PlanCandidate p) => p.DragSegments + p.ZoomCount +
+            (p.UseSecondarySelect ? 1 : 0) + (p.SwitchAreaName is null ? 0 : 1);
+        var best = sorted[0];
+        double limit = best.EstimatedMs + Math.Min(50, best.EstimatedMs * tieRatio);
+        foreach (var next in sorted)
+        {
+            if (next.EstimatedMs > limit) break;
+            if (Steps(next) < Steps(best)) best = next;
+        }
+        return best;
+    }
+
+    internal static (bool Wheel, double Cost, int Notches) ChooseZoom(double delta, CostModelParams cp, bool returnCursor = true)
+    {
+        var d = cp.DelayProfile;
+        double slider = Math.Max(30, cp.CostZoomSliderBaseMs + CostModelParams.SliderDelta(d, delta)
+            - CostModelParams.SkippedSliderWait(d, returnCursor));
+        int notches = Math.Max(1, (int)Math.Round(delta / Math.Max(.02, cp.WheelZoomPerNotch)));
+        if (!cp.EnableWheelZoom || delta > cp.WheelZoomMaxDelta || notches > MapZoomExecutor.MaxWheelNotchesSingleShot)
+            return (false, slider, 0);
+
+        double wheel = Math.Max(20, cp.CostZoomWheelBaseMs + CostModelParams.WheelDelta(d))
+            + CostModelParams.WheelStepsMs(d, notches);
+        double margin = Math.Max(10, slider * cp.TieRatio);
+        // 即使无惩罚也不会使用滚轮，不属于可以消退旧惩罚的机会。
+        if (wheel + margin >= slider) return (false, slider, 0);
+        wheel += notches <= 4 ? cp.ShortWheelRecoveryMs : cp.LongWheelRecoveryMs;
+        return wheel + margin < slider ? (true, wheel, notches) : (false, slider, notches);
+    }
+
+    public static double EstimateZoomCostMs(double fromZoom, double toZoom, CostModelParams cp, bool returnCursor = true)
     {
         double delta = Math.Abs(toZoom - fromZoom);
-        if (delta <= 0.05)
-        {
-            return 0;
-        }
-
-        var d = cp.DelayProfile;
-        if (cp.EnableWheelZoom && delta <= cp.WheelZoomMaxDelta)
-        {
-            int notches = Math.Max(1, (int)Math.Round(delta / Math.Max(0.02, cp.WheelZoomPerNotch)));
-            if (notches <= MapZoomExecutor.MaxWheelNotchesSingleShot)
-            {
-                double wheelBaseMs = Math.Max(20.0, cp.CostZoomWheelBaseMs + CostModelParams.WheelDelta(d));
-                return wheelBaseMs + CostModelParams.WheelStepsMs(d, notches);
-            }
-        }
-
-        return Math.Max(30.0, cp.CostZoomSliderBaseMs + CostModelParams.SliderDelta(d));
+        return delta <= .05 ? 0 : ChooseZoom(delta, cp, returnCursor).Cost;
     }
 }

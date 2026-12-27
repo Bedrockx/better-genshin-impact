@@ -4,19 +4,117 @@ using System.Collections.Generic;
 
 namespace BetterGI.Plugin.GeminiTeleport;
 
-/// <summary>只暂存当前尝试中已确认生效的操作。成功后按发生顺序校准下一次规划的权重。</summary>
+/// <summary>成功后按发生顺序校准下一次规划的权重。失败时只结算已确认的滚轮补偿。</summary>
 internal sealed class TeleportCostCalibration
 {
     private enum Cost { Switch, Slider, Wheel, DragFixed, DragDistance, Locate, Secondary }
 
-    private const double Alpha = 0.05;
+    // 异常慢样本不直接更新。来自三次成功传送的相近观测才能推动估计，单次仍只允许变化 5%。
+    internal sealed class SlowSamples
+    {
+        private readonly Dictionary<int, (double Ms, int Count)> _recent = [];
+
+        internal bool Confirm(int key, double ms)
+        {
+            var previous = _recent.GetValueOrDefault(key);
+            int count = Math.Abs(ms - previous.Ms) <= previous.Ms * .25 ? Math.Min(3, previous.Count + 1) : 1;
+            _recent[key] = (ms, count);
+            return count == 3;
+        }
+
+        internal void Clear(int key) => _recent.Remove(key);
+    }
+
     private readonly List<(Cost Kind, double Ms)> _samples = [];
+    private readonly List<Func<GeminiGeometry, GeminiGeometry>> _geometry = [];
+
+    internal void RecordGeometry(Func<GeminiGeometry, GeminiGeometry> update)
+    {
+        if (!_retry && !_interrupted) _geometry.Add(update);
+    }
+
     private GeminiDelayProfile _delays = GeminiDelayProfile.Default;
     private volatile bool _interrupted;
 
-    internal void BeginAttempt(GeminiDelayProfile delays)
+    private GeminiLearning _policy = GeminiLearning.ForLevel(1);
+    private GeminiLearningState _state = new();
+    private readonly List<(int Notches, double? Recovery)> _wheels = [];
+    private double _completion;
+    private double _dragError;
+    private int _dragCount;
+    private bool _retry;
+    internal bool? CrossMap { get; set; }
+
+    internal void RecordSkippedWheel(int notches)
     {
+        _wheels.Add((notches, null));
+    }
+
+    // 未到位即入账，局部捕获补偿异常后仍能保留本笔失败。正常结束只替换这一笔的预留值。
+    internal int BeginWheelRecovery(int notches, double reserveMs = 400)
+    {
+        _wheels.Add((notches, reserveMs));
+        return _wheels.Count - 1;
+    }
+
+    internal void FinishWheelRecovery(int index, double elapsedMs, bool failed = false)
+    {
+        var current = _wheels[index];
+        if (double.IsFinite(elapsedMs) && elapsedMs > 0)
+            _wheels[index] = (current.Notches, failed ? Math.Max(current.Recovery ?? 0, elapsedMs) : elapsedMs);
+    }
+
+    internal void AbortAttempt(GeminiTeleportConfig config, int resetVersion)
+    {
+        if (_interrupted || !_wheels.Exists(w => w.Recovery > 0)) return;
+        lock (config.CalibrationLock)
+        {
+            if (_interrupted || config.ResetVersion != resetVersion) return;
+            var state = _policy.Normalize(config.Learning);
+            config.Learning = ApplyWheels(state, failuresOnly: true);
+            _wheels.Clear();
+        }
+    }
+
+    private GeminiLearningState ApplyWheels(GeminiLearningState state, bool failuresOnly)
+    {
+        foreach (var w in _wheels)
+        {
+            if (failuresOnly && w.Recovery is not > 0) continue;
+            state = GeminiLearning.ObserveWheel(state, w.Notches <= 4, w.Recovery);
+        }
+        return state;
+    }
+
+    internal int PollCompletion(double elapsed, double checkMs) =>
+        CrossMap is bool cross ? _policy.CompletionPoll(_state, elapsed, cross, checkMs)
+            : GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds;
+
+    internal void RecordCompletion(double ms)
+    {
+        if (CrossMap.HasValue) _completion = ms;
+    }
+    internal void RecordPredictionError(double px)
+    {
+        if (px is >= 0 and <= 240)
+        {
+            _dragError += px;
+            _dragCount++;
+        }
+    }
+
+    internal void RecordWheelSuccess(int notches) => _wheels.Add((notches, 0));
+
+    internal void BeginAttempt(GeminiDelayProfile delays, GeminiTeleportSettings? settings = null, bool retry = false)
+    {
+        _retry = retry;
+        CrossMap = null;
+        _wheels.Clear();
+        _completion = _dragError = _dragCount = 0;
+        _policy = settings?.Policy ?? GeminiLearning.ForLevel(1);
+        _state = settings?.Learning ?? new();
         _samples.Clear();
+        _geometry.Clear();
         _interrupted = false;
         _delays = delays;
     }
@@ -31,12 +129,12 @@ internal sealed class TeleportCostCalibration
         Add(Cost.Switch, beforeClickMs + readyMs - CostModelParams.SwitchDelta(_delays));
     }
 
-    internal void RecordSlider(double elapsedMs, bool movedCursorBack)
+    internal void RecordSlider(double elapsedMs, bool movedCursorBack, double zoomDelta)
     {
-        if (!(elapsedMs > 0)) return;
+        if (!(elapsedMs > 0) || zoomDelta is not (> 0 and <= 5)) return;
         // 滑块基准含回中前的一步等待和回中后的停稳。省去回中时补回同档等待再折算。
-        double skippedMs = movedCursorBack ? 0 : _delays.OperationStepDelayMs + _delays.SliderPostMoveSettleMs;
-        Add(Cost.Slider, elapsedMs + skippedMs - CostModelParams.SliderDelta(_delays));
+        double skippedMs = CostModelParams.SkippedSliderWait(_delays, movedCursorBack);
+        Add(Cost.Slider, elapsedMs + skippedMs - CostModelParams.SliderDelta(_delays, zoomDelta));
     }
 
     internal void RecordWheel(double elapsedMs, int notches)
@@ -45,15 +143,15 @@ internal sealed class TeleportCostCalibration
         Add(Cost.Wheel, elapsedMs - CostModelParams.WheelStepsMs(_delays, notches) - CostModelParams.WheelDelta(_delays));
     }
 
-    internal void RecordDrag(double beforeBrakeMs, double movingMs, double settleMs, int steps)
+    internal void RecordDrag(double beforeBrakeMs, double movingMs, double settleMs, int steps, double verifiedMs = 0)
     {
-        if (!(movingMs > 0 && beforeBrakeMs > movingMs && settleMs >= 0) ||
+        if (!(movingMs > 0 && beforeBrakeMs > movingMs && settleMs >= 0 && verifiedMs >= 0) ||
             steps is < 3 or > MapDragExecutor.MaxMoveSteps) return;
 
-        // 只把实际移动的时间按步数归入距离项。停稳与刹车重叠，期间的定位另计。
-        double fixedMs = beforeBrakeMs - movingMs + Math.Max(settleMs, _delays.DragMinBrakeHoldMs);
+        // 只把实际移动的时间按步数归入距离项。定位及复检超出刹车的部分计入固定项，后置缩放后的独立定位仍另计。
+        double fixedMs = beforeBrakeMs - movingMs + Math.Max(Math.Max(settleMs, verifiedMs), _delays.DragMinBrakeHoldMs);
         Add(Cost.DragFixed, fixedMs - CostModelParams.DragFixedDelta(_delays));
-        Add(Cost.DragDistance, movingMs / CostModelParams.DragDistanceFactor(_delays, steps));
+        Add(Cost.DragDistance, CostModelParams.NormalizeDragDistance(_delays, steps, movingMs));
     }
 
     internal void RecordLocalLocate(double elapsedMs) => Add(Cost.Locate, elapsedMs);
@@ -68,18 +166,51 @@ internal sealed class TeleportCostCalibration
         if (!_interrupted && double.IsFinite(ms) && ms > 0) _samples.Add((kind, ms));
     }
 
+    internal string? SampleSummary()
+    {
+        if (_interrupted || _retry || _samples.Count == 0) return null;
+        return string.Join(",", _samples.ConvertAll(x => FormattableString.Invariant($"{x.Kind}={x.Ms:0.00}")));
+    }
+
+    internal string? WheelSummary()
+    {
+        if (_interrupted || _retry || _wheels.Count == 0) return null;
+        // 按原始缩放意图汇总。0 表示到位，skip 表示因旧损失而改用滑块。
+        return string.Join(",", _wheels.ConvertAll(x => x.Recovery is double ms
+            ? FormattableString.Invariant($"{x.Notches}={ms:0.00}")
+            : FormattableString.Invariant($"{x.Notches}=skip")));
+    }
+
     internal void Publish(GeminiTeleportConfig config, int resetVersion)
     {
-        if (_interrupted || _samples.Count == 0) return;
+        // 整次重试会改变起始视口、点击限制和待执行动作，不能代表常规路径，只结算确认失手。
+        if (_retry)
+        {
+            AbortAttempt(config, resetVersion);
+            return;
+        }
+        bool hasLearning = _wheels.Count != 0 || _completion > 0 || _dragCount > 0;
+        if (_interrupted || (_samples.Count == 0 && _geometry.Count == 0 && !hasLearning)) return;
 
         double Update(Cost kind, double current, double initial)
         {
+            double? slow = null;
+            bool accepted = false;
             foreach (var sample in _samples)
             {
-                // 排除偶发的长时间卡顿。单次观测最多让权重上浮 5%，保留正常的小幅变化。
-                if (sample.Kind != kind || sample.Ms > 4 * Math.Max(initial, current)) continue;
-                current += Alpha * (Math.Min(sample.Ms, current * 2) - current);
+                if (sample.Kind != kind) continue;
+                if (sample.Ms > 4 * Math.Max(initial, current))
+                {
+                    slow = Math.Min(sample.Ms, slow ?? sample.Ms);
+                    continue;
+                }
+                accepted = true;
+                current += Math.Clamp(_policy.Alpha * (Math.Min(sample.Ms, current * 2) - current), -.05 * current, .05 * current);
             }
+            if (accepted)
+                config.SlowCosts.Clear((int)kind);
+            else if (slow is double ms && config.SlowCosts.Confirm((int)kind, ms))
+                current += Math.Min(_policy.Alpha, .05) * current;
             return current;
         }
 
@@ -87,6 +218,26 @@ internal sealed class TeleportCostCalibration
         lock (config.CalibrationLock)
         {
             if (_interrupted || config.ResetVersion != resetVersion) return;
+            foreach (var update in _geometry)
+                config.Geometry = update(config.Geometry);
+            _geometry.Clear();
+            if (hasLearning)
+            {
+                var state = _policy.Normalize(config.Learning);
+                if (CrossMap is bool cross)
+                    state = _policy.ObserveCompletion(state, _completion, cross);
+                state = ApplyWheels(state, failuresOnly: false);
+                if (_dragCount > 0)
+                    state = state with
+                    {
+                        DragErrorPx = state.DragErrorPx + Math.Max(_policy.Alpha, 1d / (1 + state.DragCount))
+                            * (_dragError / _dragCount - state.DragErrorPx),
+                        DragCount = Math.Min(1000, state.DragCount + 1)
+                    };
+                config.Learning = state;
+                _completion = _dragError = _dragCount = 0;
+                _wheels.Clear();
+            }
             config.CostSwitchAreaMs = Update(Cost.Switch, config.CostSwitchAreaMs, GeminiTeleportConfig.DefaultCostSwitchAreaMs);
             config.CostZoomSliderBaseMs = Update(Cost.Slider, config.CostZoomSliderBaseMs, GeminiTeleportConfig.DefaultCostZoomSliderBaseMs);
             config.CostZoomWheelBaseMs = Update(Cost.Wheel, config.CostZoomWheelBaseMs, GeminiTeleportConfig.DefaultCostZoomWheelBaseMs);

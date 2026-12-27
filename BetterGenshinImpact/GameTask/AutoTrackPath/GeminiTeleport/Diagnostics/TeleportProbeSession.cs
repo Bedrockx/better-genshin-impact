@@ -26,6 +26,8 @@ internal sealed class TeleportProbeSession
     private int _dragCount;
     private bool _hasSwitchArea;
     private long _actionEndTicks;
+    private int _targetClicks, _confirmPresses;
+    private long _lastClickTicks, _firstPressTicks, _lastPressTicks;
 
     public TeleportProbeSession(ILogger logger, string mapName, bool debugProbeMode)
     {
@@ -111,6 +113,22 @@ internal sealed class TeleportProbeSession
         }
     }
 
+    // 每次重新点目标都开始新的确认观察。实际按键限频仍在 ConfirmAttempt 内跨点击共享。
+    internal void MarkTargetClicked()
+    {
+        if (!_enabled) return;
+        _targetClicks++;
+        _lastClickTicks = _totalSw.ElapsedTicks;
+        _confirmPresses = 0;
+    }
+
+    internal void MarkConfirmPressed()
+    {
+        if (!_enabled || _targetClicks == 0 || _actionEndTicks != 0) return;
+        _lastPressTicks = _totalSw.ElapsedTicks;
+        if (++_confirmPresses == 1) _firstPressTicks = _lastPressTicks;
+    }
+
     public void MarkActionCompleted()
     {
         if (_enabled)
@@ -119,12 +137,31 @@ internal sealed class TeleportProbeSession
         }
     }
 
+    internal void RecordCompletion(bool? crossMap, int polls, int fastPolls, double negativeMs, double positiveMs,
+        double captureMs, double checkMs, bool intervened)
+    {
+        if (!_enabled) return;
+        _logger.LogDebug(
+            "[GeminiCompletion] map={Map} cross={Cross} polls={Polls} fast={Fast} negative={Negative:0.0}ms positive={Positive:0.0}ms capture={Capture:0.0}ms checks={Checks:0.0}ms intervened={Intervened}",
+            _mapName, crossMap, polls, fastPolls, negativeMs, positiveMs, captureMs, checkMs, intervened);
+    }
+
+    internal void RecordSamples(TeleportCostCalibration calibration)
+    {
+        if (!_enabled) return;
+        string? samples = calibration.SampleSummary();
+        string? wheels = calibration.WheelSummary();
+        if (samples is not null || wheels is not null)
+            _logger.LogDebug("[GeminiCosts] map={Map} normalizedMs={Samples} wheelRecoveryMs={Wheels}",
+                _mapName, samples ?? "-", wheels ?? "-");
+    }
+
     public void CompleteAndLog(bool success)
     {
         double totalMs = _totalSw.Elapsed.TotalMilliseconds;
         if (success)
         {
-            _logger.LogInformation("传送完成，返回主界面（基米传送，地图 {Map}，初始定位 {Source}，耗时 {Ms:0}ms）",
+            _logger.LogInformation("传送完成，返回主界面（哈基米传送，地图 {Map}，初始定位 {Source}，耗时 {Ms:0}ms）",
                 _mapName, _positionSource ?? "Unknown", totalMs);
         }
 
@@ -146,6 +183,16 @@ internal sealed class TeleportProbeSession
         string zoomInfo = _zoomMethods is not { Count: > 0 }
             ? "0"
             : $"{_zoomMethods.Count}({string.Join("+", _zoomMethods)})";
+
+        // 只描述最后一次点击到过渡的时序。按键返回不等于游戏已接受输入，补按也不等于首次失败。
+        if (_confirmPresses > 0 && _actionEndTicks >= _lastPressTicks && _actionEndTicks > 0)
+        {
+            double ms = 1000.0 / Stopwatch.Frequency;
+            _logger.LogDebug(
+                "[GeminiConfirmTiming] clicks={Clicks} presses={Presses} first={First:0.0}ms span={Span:0.0}ms transition={Transition:0.0}ms",
+                _targetClicks, _confirmPresses, (_firstPressTicks - _lastClickTicks) * ms,
+                (_lastPressTicks - _firstPressTicks) * ms, (_actionEndTicks - _lastPressTicks) * ms);
+        }
 
         string miniMs = _miniMapElapsedMs is double mm ? $"{mm:0}ms" : "-";
         _logger.LogDebug(

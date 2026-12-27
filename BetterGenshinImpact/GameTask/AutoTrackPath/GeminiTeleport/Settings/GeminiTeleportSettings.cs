@@ -12,6 +12,9 @@ internal sealed class GeminiTeleportSettings
         lock (gemini.CalibrationLock)
         {
             ResetVersion = gemini.ResetVersion;
+            Geometry = gemini.Geometry;
+            Policy = GeminiLearning.ForLevel(gemini.LearningLevel);
+            Learning = Policy.Normalize(gemini.Learning);
             MinZoomLevel = gemini.MinZoomLevel;
             MaxZoomLevel = gemini.MaxZoomLevel;
             RecognitionDelayScale = gemini.RecognitionDelayScale;
@@ -31,9 +34,21 @@ internal sealed class GeminiTeleportSettings
         }
     }
 
+    internal GeminiGeometry Geometry { get; }
+    internal GeminiLearning Policy { get; }
+    internal GeminiLearningState Learning { get; }
+    internal double DragMargin => Learning.DragCount < 5 ? 0 : System.Math.Clamp(Learning.DragErrorPx - 45, 0, 35);
+
+    internal CostModelParams Costs(GeminiDelayProfile delays, double efficiency, bool isTeyvat = false) =>
+        new(CostSwitchAreaMs, CostZoomSliderBaseMs, CostZoomWheelBaseMs, CostDragFixedMs,
+            CostDragMsPer100Px, CostLocalLocateMs, EnableWheelZoom, WheelZoomMaxDelta,
+            Geometry.WheelStep, delays, efficiency, CostSecondarySelectMs,
+            GeminiLearning.WheelPrice(Learning, true), GeminiLearning.WheelPrice(Learning, false),
+            GeminiLearning.TieRatio, isTeyvat ? DragMargin : 0, Geometry);
+
     internal int ResetVersion { get; }
 
-    // 旧版拖图参数可能为 2.66 或 2.661。基米的几何直点、规划和拖图统一使用实测比例，
+    // 旧版拖图参数可能为 2.66 或 2.661。哈基米的几何直点、规划和拖图统一使用实测比例，
     // 地标定位则直接使用本帧拟合的世界视口。两者都不回写原传送设置。
     public double MapScaleFactor => TeleportClickSafeZone.CalibratedMapScaleFactor;
 
@@ -41,7 +56,6 @@ internal sealed class GeminiTeleportSettings
     public const double DefaultDelayScale = GeminiTeleportConfig.DefaultDelayScale;
     public const double MaxDelayScale = GeminiTeleportConfig.MaxDelayScale;
     public const double DefaultCostSecondarySelectMs = GeminiTeleportConfig.DefaultCostSecondarySelectMs;
-    public const double DefaultCostDragMsPer100Px = GeminiTeleportConfig.DefaultCostDragMsPer100Px;
     public const int DefaultCompletionPollIntervalMilliseconds = 200;
 
     /// <summary>最大缩放等级（1.0~6.0，数值越大地图缩得越小）。</summary>
@@ -68,7 +82,7 @@ internal sealed class GeminiTeleportSettings
     /// <summary>使用聊天框、点击小地图和打开地图键的组合动作快速打开大地图，默认关闭。</summary>
     public bool UseFastOpenMap { get; }
 
-    /// <summary>仅控制基米传送的传送点网络定位，关闭时直接尝试背景匹配。</summary>
+    /// <summary>仅控制哈基米传送的传送点网络定位，关闭时直接尝试背景匹配。</summary>
     public bool UseLandmarkPositioning { get; }
 
     /// <summary>控制 Debug 级别的分阶段耗时摘要，常规传送结果日志不受影响。</summary>
