@@ -595,12 +595,19 @@ public class RedArrowAimTests
         RedArrowForward.StopForRecovery();
         RedArrowForward.StopForRecovery();
         Assert.True(move.Recovering);
+        Assert.True(move.SuppressViewReset);
+        RedArrowForward.FinishSwimRecovery();
+        Assert.False(move.SuppressViewReset);
+        Assert.True(move.Recovering);
         Assert.True(action.IsCancellationRequested);
         Assert.False(fight.IsCancellationRequested);
         Assert.False(move.TryRotate(0, 1));
         Assert.False(move.TryRotate(10, 2));
         move.Update(true, move.Version);
         Assert.Equal(advance ? new[] { "+VK_W", "1,2", "-VK_W" } : new[] { "1,2" }, input.Events);
+        // 同一动作之后再进入传送时，不能在地图界面回正。
+        RedArrowForward.StopForRecovery();
+        Assert.True(move.SuppressViewReset);
     }
 
     private sealed class GameWindow : IGameWindow
@@ -659,6 +666,13 @@ public class RedArrowAimTests
         {
             Events.Add("-" + key);
             Deliver?.Invoke("-" + key);
+        }
+
+        protected override void OnMouseClick(InputMouseButton button)
+        {
+            if (button != InputMouseButton.Middle) throw new NotSupportedException();
+            Deliver?.Invoke("middle");
+            Events.Add("middle");
         }
 
         protected override void OnMouseButton(InputMouseButton button, bool down) => throw new NotSupportedException();
