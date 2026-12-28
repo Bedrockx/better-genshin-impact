@@ -1,15 +1,16 @@
 using BetterGenshinImpact.Core.Input;
 using System;
-using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Simulator;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Fischless.GameCapture;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
-using Vanara.PInvoke;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.Infrastructure.NetworkRecovery;
 
 namespace BetterGenshinImpact.GameTask.Common;
 
@@ -22,80 +23,51 @@ public class TaskControl
 
     public static void CheckAndSleep(int millisecondsTimeout)
     {
-        TrySuspend();
-        CheckAndActivateGameWindow();
+        var ct = ResolveWaitToken(default);
+        TrySuspend(ct);
+        CheckAndActivateGameWindow(ct);
 
         Thread.Sleep(millisecondsTimeout);
     }
 
     public static void Sleep(int millisecondsTimeout)
     {
+        var ct = ResolveWaitToken(default);
         NewRetry.Do(() =>
         {
-            TrySuspend();
-            CheckAndActivateGameWindow();
+            TrySuspend(ct);
+            CheckAndActivateGameWindow(ct);
         }, TimeSpan.FromSeconds(1), 100);
         Thread.Sleep(millisecondsTimeout);
     }
 
-    private static bool IsKeyPressed(User32.VK key)
+    public static void TrySuspend(CancellationToken cancellationToken = default)
     {
-        // 获取按键状态
-        var state = User32.GetAsyncKeyState((int)key);
-
-        // 检查高位是否为 1（表示按键被按下）
-        return (state & 0x8000) != 0;
-    }
-
-    public static void TrySuspend()
-    {
-        
-        var first = true;
-        //此处为了记录最开始的暂停状态
-        var isSuspend = RunnerContext.Instance.IsSuspend;
-        while (RunnerContext.Instance.IsSuspend)
+        var effectiveCancellationToken = ResolveWaitToken(cancellationToken);
+        if (CancellationContext.Instance.IsCurrentTaskExecution && CancellationContext.Instance.TryGetToken(out var taskToken))
         {
-            if (first)
-            {
-                RunnerContext.Instance.StopAutoPick();
-                //使快捷键本身释放
-                Thread.Sleep(300);
-                foreach (User32.VK key in Enum.GetValues(typeof(User32.VK)))
-                {
-                    // 检查键是否被按下
-                    if (IsKeyPressed(key)) // 强制转换 VK 枚举为 int
-                    {
-                        Logger.LogWarning($"解除{key}的按下状态.");
-                        InputHub.Foreground.Keyboard.KeyUp(key);
-                    }
-                }
-
-                Logger.LogWarning("快捷键触发暂停，等待解除");
-                foreach (var item in RunnerContext.Instance.SuspendableDictionary)
-                {
-                    item.Value.Suspend();
-                }
-
-                first = false;
-            }
-
-            Thread.Sleep(1000);
+            App.GetService<INetworkHealthMonitor>()?.RequestCheck(taskToken);
         }
-
-        //从暂停中解除
-        if (isSuspend)
+        if (App.GetService<IPauseCoordinator>() is { } pauseCoordinator)
         {
-            Logger.LogWarning("暂停已经解除");
-            RunnerContext.Instance.ResumeAutoPick();
-            foreach (var item in RunnerContext.Instance.SuspendableDictionary)
-            {
-                item.Value.Resume();
-            }
+            pauseCoordinator.WaitIfPaused(effectiveCancellationToken);
+            return;
         }
     }
 
-    private static void CheckAndActivateGameWindow()
+    private static CancellationToken ResolveWaitToken(CancellationToken preferred)
     {
+        if (preferred.CanBeCanceled) return preferred;
+        if (App.GetService<IRecoverySession>() is { IsCurrentRecoveryExecution: true } recovery)
+            return recovery.CurrentRecoveryToken;
+        return CancellationContext.Instance.IsCurrentTaskExecution
+            ? CancellationContext.Instance.ResolveToken()
+            : CancellationContext.Instance.CurrentFlowToken;
+    }
+
+    private static void CheckAndActivateGameWindow(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         var window = TaskContext.Instance().Runtime?.Window;
         if (window is { RequiresForeground: false })
         {
@@ -124,6 +96,7 @@ public class TaskControl
         //未激活则尝试恢复窗口
         while (!SystemControl.IsGenshinImpactActiveByProcess())
         {
+            ct.ThrowIfCancellationRequested();
             if (count >= 10 && count % 10 == 0)
             {
                 Logger.LogInformation("多次尝试未恢复，尝试最小化后激活窗口！");
@@ -143,6 +116,7 @@ public class TaskControl
 
     public static void Sleep(int millisecondsTimeout, CancellationToken ct)
     {
+        ct = ResolveWaitToken(ct);
         if (ct.IsCancellationRequested)
         {
             throw new NormalEndException("取消自动任务");
@@ -160,8 +134,8 @@ public class TaskControl
                 throw new NormalEndException("取消自动任务");
             }
 
-            TrySuspend();
-            CheckAndActivateGameWindow();
+            TrySuspend(ct);
+            CheckAndActivateGameWindow(ct);
         }, TimeSpan.FromSeconds(1), 100);
         Thread.Sleep(millisecondsTimeout);
         if (ct.IsCancellationRequested)
@@ -172,6 +146,7 @@ public class TaskControl
 
     public static async Task Delay(int millisecondsTimeout, CancellationToken ct)
     {
+        ct = ResolveWaitToken(ct);
         if (ct is { IsCancellationRequested: true })
         {
             throw new NormalEndException("取消自动任务");
@@ -189,8 +164,8 @@ public class TaskControl
                 throw new NormalEndException("取消自动任务");
             }
 
-            TrySuspend();
-            CheckAndActivateGameWindow();
+            TrySuspend(ct);
+            CheckAndActivateGameWindow(ct);
         }, TimeSpan.FromSeconds(1), 100);
         await Task.Delay(millisecondsTimeout, ct);
         if (ct is { IsCancellationRequested: true })

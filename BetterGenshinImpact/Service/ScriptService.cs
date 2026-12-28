@@ -125,12 +125,16 @@ public partial class ScriptService : IScriptService
     //优先执行的配置组，统计每个project执行次数
     private readonly Dictionary<string, int> _projectExecutionCount = new();
     
-    public async Task RunMulti(IEnumerable<ScriptGroupProject> projectList, string? groupName = null,TaskProgress? taskProgress = null)
+    public async Task<bool> RunMulti(IEnumerable<ScriptGroupProject> projectList, string? groupName = null,TaskProgress? taskProgress = null)
     {
         groupName ??= "默认";
 
-        // 启动等待之前先进行取消操作的初始化，便于在任务开始前终止任务.
-        CancellationContext.Instance.Set();
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("配置组 {Name} 未启动，当前已有任务在运行", groupName);
+            return false;
+        }
 
         var list = ReloadScriptProjects(projectList);
         
@@ -151,11 +155,14 @@ public partial class ScriptService : IScriptService
         // }
 
         // 没启动时候，启动截图器
-        await StartGameTask();
-        if (CancellationContext.Instance.IsCancellationRequested)
+        try
+        {
+            if (!await StartGameTask(cancellationToken: flow.Token)) return false;
+        }
+        catch (OperationCanceledException) when (flow.Token.IsCancellationRequested)
         {
             _logger.LogInformation("配置组 {Name} 在启动阶段被取消", groupName);
-            return;
+            return false;
         }
         
         
@@ -182,7 +189,8 @@ public partial class ScriptService : IScriptService
         }
 
 
-        await new TaskRunner()
+        bool scriptFailed = false;
+        bool completed = await new TaskRunner()
             .RunThreadAsync(async () =>
             {
                 var stopwatch = new Stopwatch();
@@ -301,11 +309,7 @@ public partial class ScriptService : IScriptService
                             continue;
                         }
 
-                        if (CancellationContext.Instance.Cts.IsCancellationRequested)
-                        {
-                            // _logger.LogInformation("执行被取消");
-                            break;
-                        }
+                        flow.Token.ThrowIfCancellationRequested();
 
                         if (fisrt )
                         {
@@ -370,6 +374,7 @@ public partial class ScriptService : IScriptService
                             }
                             catch (Exception e)
                             {
+                                scriptFailed = true;
                                 _logger.LogDebug(e, "执行脚本时发生异常");
                                 _logger.LogError("执行脚本时发生异常: {Msg}", e.Message);
                                 if (!RunnerContext.Instance.IsPreExecution && taskProgress != null && taskProgress.CurrentScriptGroupProjectInfo != null)
@@ -387,7 +392,7 @@ public partial class ScriptService : IScriptService
                                 _logger.LogInformation("------------------------------");
                             }
 
-                            await Task.Delay(1000);
+                            await Task.Delay(1000, flow.Token);
                         }
 
                         if (!RunnerContext.Instance.IsPreExecution && taskProgress != null)
@@ -434,7 +439,8 @@ public partial class ScriptService : IScriptService
                     }
                 }
             });
-        
+
+        if (!completed || flow.Token.IsCancellationRequested) return false;
 
         // 还原定时器
         // TaskTriggerDispatcher.Instance().SetTriggers(GameTaskManager.LoadInitialTriggers());
@@ -446,17 +452,22 @@ public partial class ScriptService : IScriptService
 
         if (!fisrt&&!RunnerContext.Instance.IsPreExecution)
         {
-            if (CancellationContext.Instance.IsManualStop is false)
+            if (scriptFailed)
+            {
+                Notify.Event(NotificationEvent.GroupEnd).Error($"配置组{groupName}执行结束，包含失败脚本");
+            }
+            else if (CancellationContext.Instance.IsManualStop is false)
             {
                 Notify.Event(NotificationEvent.GroupEnd).Success($"配置组{groupName}结束");
             }
         }
 
-        if (taskProgress != null)
+        if (!scriptFailed && taskProgress != null)
         {
             taskProgress.Next = null;
         }
 
+        return !scriptFailed;
     }
 
     private List<ScriptGroupProject> ReloadScriptProjects(IEnumerable<ScriptGroupProject> projectList)
@@ -610,34 +621,35 @@ public partial class ScriptService : IScriptService
     private static partial Regex DispatcherAddTimerRegex();
 
 
-    public static async Task StartGameTask(bool waitForMainUi = true)
+    public static async Task<bool> StartGameTask(bool waitForMainUi = true, CancellationToken cancellationToken = default)
     {
         // 没启动时候，启动截图器
         // 静态方法无法构造注入（调用方包括直接 new 出来的 TaskRunner），这里从容器取服务
         var gameRuntimeService = App.GetService<GameRuntimeService>()!;
         if (!gameRuntimeService.IsRunning)
         {
-            await gameRuntimeService.StartAsync();
+            if (!await gameRuntimeService.StartAsync(cancellationToken) && !gameRuntimeService.IsRunning)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                TaskControl.Logger.LogWarning("截图器未启动，本次任务退出");
+                return false;
+            }
 
             if (waitForMainUi)
             {
                 await Task.Run(async () =>
                 {
-                    await Task.Delay(200);
+                    await Task.Delay(200, cancellationToken);
                     var first = true;
                     var sw = Stopwatch.StartNew();
                     var loseFocusCount = 0;
                     while (true)
                     {
-                        if (CancellationContext.Instance.IsCancellationRequested)
-                        {
-                            TaskControl.Logger.LogInformation("检测到停止指令，退出启动等待");
-                            return;
-                        }
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         if (!gameRuntimeService.IsRunning || !TaskContext.Instance().IsInitialized)
                         {
-                            await Task.Delay(500);
+                            await Task.Delay(500, cancellationToken);
                             continue;
                         }
 
@@ -654,7 +666,7 @@ public partial class ScriptService : IScriptService
                             TaskControl.Logger.LogInformation("如果你已经在游戏内的其他界面，请自行退出当前界面（ESC），或是30秒后将程序将自动尝试到入主界面，使当前任务能够继续运行！");
                         }
 
-                        await Task.Delay(500);
+                        await Task.Delay(500, cancellationToken);
                         if (sw.Elapsed.TotalSeconds >= 30)
                         {
                             //防止自启动游戏后因为一些原因失焦，导致一直卡住
@@ -684,8 +696,9 @@ public partial class ScriptService : IScriptService
         var pendingUpdate = ScriptRepoUpdater.Instance.CommandLineAutoUpdateTask;
         if (pendingUpdate != null)
         {
-            await pendingUpdate;
+            await pendingUpdate.WaitAsync(cancellationToken);
             ScriptRepoUpdater.Instance.CommandLineAutoUpdateTask = null;
         }
+        return true;
     }
 }

@@ -1,17 +1,20 @@
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.Core.Script;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Text;
 using Vanara.PInvoke;
 
@@ -49,6 +52,8 @@ public class GameLoadingTrigger : ITaskTrigger
     /// 实例在启动截图器时创建，5 分钟计时从这里开始
     /// </summary>
     private readonly DateTime _triggerStartTime = DateTime.Now;
+    private readonly CancellationToken _runtimeToken =
+        TaskContext.Instance().Runtime?.LifetimeToken ?? new CancellationToken(canceled: true);
 
     /// <summary>
     /// 已经进入游戏或超时，本次截图会话内不再运行
@@ -60,6 +65,12 @@ public class GameLoadingTrigger : ITaskTrigger
     private DateTime _prevAgePromptOcrTime = DateTime.MinValue;
     private bool _agePromptTextMatched = false;
     private List<Region> _latestLoadingOcrRegions = [];
+    /// <summary>
+    /// 非联动启动时是否已尝试过返回主界面（首次尝试失败后，后续循环走原有逻辑）
+    /// 和触发器实例一样按截图会话记录。
+    /// </summary>
+    private bool _linkedStartReturnMainUiTried;
+    private readonly bool _isLinkedStart = TaskContext.Instance().Runtime?.IsLinkedStart == true;
 
     public GameLoadingTrigger()
     {
@@ -68,7 +79,7 @@ public class GameLoadingTrigger : ITaskTrigger
     public void OnCapture(CaptureContent content)
     {
         // 2s 一次
-        if ((DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
+        if (_runtimeToken.IsCancellationRequested || (DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
         {
             return;
         }
@@ -80,6 +91,37 @@ public class GameLoadingTrigger : ITaskTrigger
             _finished = true;
             return;
         }
+        
+        if (!_isLinkedStart && !_linkedStartReturnMainUiTried)
+        {
+            // 非联动启动原神：第一次循环尝试返回主界面（跳过自动进入游戏过程：自动开门、点击进入游戏、领月卡等）
+            using var linked = CancellationContext.Instance.TryGetToken(out var taskToken)
+                ? CancellationTokenSource.CreateLinkedTokenSource(_runtimeToken, taskToken)
+                : null;
+            var token = linked?.Token ?? _runtimeToken;
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _logger.LogInformation("非联动启动原神，尝试返回主界面");
+            try
+            {
+                var attempt = new ReturnMainUiTask().Start(token);
+                _linkedStartReturnMainUiTried = true;
+                attempt.GetAwaiter().GetResult();
+            }
+            catch (Exception) when (token.IsCancellationRequested)
+            {
+                _logger.LogInformation("非联动启动返回主界面被取消");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "非联动启动返回主界面失败");
+            }
+            return;
+        }
+        // 非联动启动且已尝试过返回主界面（失败）：后续循环走原有逻辑（主界面判断、适龄提示、进入游戏等）
         
         // 成功进入游戏判断    
         if (Bv.IsInMainUi(content.CaptureRectArea) || Bv.IsInAnyClosableUi(content.CaptureRectArea) || Bv.IsInDomain(content.CaptureRectArea))
@@ -98,7 +140,7 @@ public class GameLoadingTrigger : ITaskTrigger
             {
                 // 适龄提示窗口自动关闭
                 var agePopup = content.CaptureRectArea.Find(ElementRecognition.Get("BtnWhiteConfirm", content.CaptureRectArea));
-                if (!agePopup.IsEmpty())
+                if (!agePopup.IsEmpty() && !_runtimeToken.IsCancellationRequested)
                 {
                     agePopup.Click();
                     _logger.LogInformation("检测到适龄提示，自动点击确认");
@@ -143,7 +185,7 @@ public class GameLoadingTrigger : ITaskTrigger
         if (!IsBili)
         {
             var extraEnterGameBtn = content.CaptureRectArea.Find(RecognitionAssets.Get("GameLoading", "ChooseEnterGame", content.CaptureRectArea));
-            if (!extraEnterGameBtn.IsEmpty())
+            if (!extraEnterGameBtn.IsEmpty() && !_runtimeToken.IsCancellationRequested)
             {
                 extraEnterGameBtn.Click();
                 return;
@@ -153,7 +195,7 @@ public class GameLoadingTrigger : ITaskTrigger
         // 点击进入游戏按钮
         var ra = content.CaptureRectArea.Find(RecognitionAssets.Get("GameLoading", "EnterGame", content.CaptureRectArea));
 
-        if (!ra.IsEmpty())
+        if (!ra.IsEmpty() && !_runtimeToken.IsCancellationRequested)
         {
             InputHub.Background.Mouse.LeftButtonClick();
             biliLoginClicked = true;
@@ -170,16 +212,16 @@ public class GameLoadingTrigger : ITaskTrigger
             if (process != null && loginWindow != IntPtr.Zero)
             {
                 var dpiScale = TaskContext.Instance().DpiScale;
-                if (windowType.Contains("协议"))
+                if (windowType.Contains("协议") && !_runtimeToken.IsCancellationRequested)
                 {
                     GameCaptureRegion.GameRegion1080PPosClick(960 + 70 * dpiScale, 540 + 75 * dpiScale);
                 }
 
                 if (windowType.Contains("登录"))
                 {
-                    Thread.Sleep(2000);
+                    if (!WaitForLoginWindow()) return;
                     GameCaptureRegion.GameRegion1080PPosClick(960, 540 + 90 * dpiScale);
-                    Thread.Sleep(2000);
+                    if (!WaitForLoginWindow()) return;
 
                     // 检查窗口是否还存在
                     var (remainingWindow, remainingType) = GetBiliLoginWindow(process);
@@ -187,7 +229,7 @@ public class GameLoadingTrigger : ITaskTrigger
                     {
                         _logger.LogInformation("B服登录完成，准备进入游戏");
                         // 添加延时确保窗口完全消失
-                        Thread.Sleep(2000);
+                        if (!WaitForLoginWindow()) return;
                         // 点击屏幕尝试找回焦点
                         InputHub.Background.Mouse.LeftButtonClick();
                         biliLoginClicked = true;
@@ -196,7 +238,7 @@ public class GameLoadingTrigger : ITaskTrigger
             }
         }
 
-        if (Bv.IsInBlessingOfTheWelkinMoon(content.CaptureRectArea))
+        if (Bv.IsInBlessingOfTheWelkinMoon(content.CaptureRectArea) && !_runtimeToken.IsCancellationRequested)
         {
             GameCaptureRegion.GameRegion1080PPosMove(100, 100);
             InputHub.Background.Mouse.LeftButtonClick();
@@ -207,12 +249,25 @@ public class GameLoadingTrigger : ITaskTrigger
 
         // 原石
         var ysRa = content.CaptureRectArea.Find(ElementRecognition.Get("Primogem", content.CaptureRectArea));
-        if (!ysRa.IsEmpty())
+        if (!ysRa.IsEmpty() && !_runtimeToken.IsCancellationRequested)
         {
             GameCaptureRegion.GameRegion1080PPosMove(100, 100);
             InputHub.Background.Mouse.LeftButtonClick();
             Debug.WriteLine("[GameLoading] 跳过原石");
             return;
+        }
+    }
+
+    private bool WaitForLoginWindow()
+    {
+        try
+        {
+            Task.Delay(2000, _runtimeToken).GetAwaiter().GetResult();
+            return !_runtimeToken.IsCancellationRequested;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
     }
 

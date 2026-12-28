@@ -15,6 +15,7 @@ public class ReturnMainUiTask
 
     public async Task Start(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         using var initialCapture = CaptureToRectArea();
         if (Bv.IsInMainUi(initialCapture))
         {
@@ -23,6 +24,7 @@ public class ReturnMainUiTask
 
         for (var i = 0; i < 8; i++)
         {
+            ct.ThrowIfCancellationRequested();
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
             await Delay(900, ct);
 
@@ -33,6 +35,7 @@ public class ReturnMainUiTask
                 var exitDoor = region.Find(ElementRecognition.Get("BtnExitDoor", region));
                 if (exitDoor.IsExist())
                 {
+                    ct.ThrowIfCancellationRequested();
                     exitDoor.Click();
                     await Delay(5000, ct);
                     region.Dispose();

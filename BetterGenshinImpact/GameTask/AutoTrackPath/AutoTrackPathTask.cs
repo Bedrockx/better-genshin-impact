@@ -58,17 +58,16 @@ public class AutoTrackPathTask
 
     public async void Start()
     {
-        var hasLock = false;
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null || !await TaskSemaphore.WaitAsync(0))
+        {
+            Logger.LogError("启动自动路线功能失败：当前存在正在运行中的独立任务，请不要重复执行任务！");
+            return;
+        }
         try
         {
-            hasLock = await TaskSemaphore.WaitAsync(0);
-            if (!hasLock)
-            {
-                Logger.LogError("启动自动路线功能失败：当前存在正在运行中的独立任务，请不要重复执行任务！");
-                return;
-            }
-
-            _ct = CancellationContext.Instance.Cts.Token;
+            _ct = flow.Token;
+            _ct.ThrowIfCancellationRequested();
 
             Init();
 
@@ -87,10 +86,12 @@ public class AutoTrackPathTask
         }
         finally
         {
-            TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
-            Logger.LogInformation("→ {Text}", "自动路线结束");
-
-            if (hasLock)
+            try
+            {
+                TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
+                Logger.LogInformation("→ {Text}", "自动路线结束");
+            }
+            finally
             {
                 TaskSemaphore.Release();
             }
