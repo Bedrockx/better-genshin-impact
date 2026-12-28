@@ -1497,7 +1497,6 @@ public partial class PathExecutor
 
                 if (Navigation.GetDistance(waypoint, position) < 4)
                 {
-                    Logger.LogDebug("回点移动：到达目标点附近");
                     return true;
                 }
 
