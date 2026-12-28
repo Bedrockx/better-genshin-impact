@@ -5,6 +5,7 @@ using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
 using Microsoft.Extensions.Logging;
 using System;
@@ -58,6 +59,7 @@ public class AutoFightJsonTask : ISoloTask
     /// 初始 false，开战首个动作为 true 时自然触发低头。
     /// </summary>
     private bool _lastRedArrowAim;
+    private GameRuntime? _redArrowMoveRuntime;
 
     // 红箭头对准相关常量（真机标定后可调整，均未乘 dpi）
     private const int RedArrowLookDownPixels = 3000; // 动作开始前单次大位移把视角拉向最低俯视
@@ -531,8 +533,11 @@ public class AutoFightJsonTask : ISoloTask
 
     private void RestoreRedArrowView()
     {
-        if (ConsumeRedArrowReset(ref _lastRedArrowAim, RunnerContext.Instance.IsSuspend))
-            InputHub.Foreground.Mouse.MiddleButtonClick();
+        var runtime = _redArrowMoveRuntime;
+        _redArrowMoveRuntime = null;
+        if (ConsumeRedArrowReset(ref _lastRedArrowAim, RunnerContext.Instance.IsSuspend) &&
+            (runtime == null || RedArrowForward.IsCurrent(runtime)))
+            (runtime?.Input.Foreground ?? InputHub.Foreground).Mouse.MiddleButtonClick();
     }
 
     // 暂停时只清除低头标志，不向暂停界面发送中键，也不把本次回正留到下一场战斗。
@@ -549,6 +554,7 @@ public class AutoFightJsonTask : ISoloTask
         AvatarRecognition.SkipSeekScope? redArrowScope = null;
         CancellationTokenSource? redArrowCts = null;
         Task? redArrowTask = null;
+        RedArrowForward? forward = null;
         bool actionCompleted = false;
         try
         {
@@ -557,7 +563,8 @@ public class AutoFightJsonTask : ISoloTask
                 : action.Character;
 
             // 暂停期间不开始低头或切换视角；取消时仍可退出等待。
-            if (action.RedArrowAim || _lastRedArrowAim)
+            bool aim = action.RedArrowAim != "off";
+            if (aim || _lastRedArrowAim)
             {
                 while (RunnerContext.Instance.IsSuspend)
                     await Task.Delay(RedArrowStepIntervalMs, _ct);
@@ -565,22 +572,21 @@ public class AutoFightJsonTask : ISoloTask
             }
 
             // 红箭头索敌对准状态机
-            if (action.RedArrowAim)
+            if (aim)
             {
                 // 整个动作期间独占视角：关闭持续索敌循环（参考恰斯卡特化 BeginExclusiveOperation 用法）
                 redArrowScope = AvatarRecognition.BeginExclusiveOperation();
 
+                redArrowCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
+                _redArrowMoveRuntime = action.RedArrowAim == "aimAndMove" ? TaskContext.Instance().Runtime : null;
+                forward = RedArrowForward.Create(action.RedArrowAim, _redArrowMoveRuntime, redArrowCts.Token);
+
                 // 前一个动作未开启（含开战首动作）→ 动作开始前单次大位移把视角拉到最低俯视
-                if (!_lastRedArrowAim)
-                {
-                    InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(RedArrowLookDownPixels * _dpi));
-                    _lastRedArrowAim = true;
+                if (TryLowerRedArrowView(forward))
                     await Delay(RedArrowPauseMs, _ct);
-                }
 
                 // 动作进行期间启动异步旋转循环
-                redArrowCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
-                redArrowTask = Task.Run(() => RedArrowAimLoopAsync(redArrowCts.Token), redArrowCts.Token);
+                redArrowTask = Task.Run(() => RedArrowAimLoopAsync(redArrowCts.Token, forward), redArrowCts.Token);
             }
             else if (_lastRedArrowAim)
             {
@@ -594,11 +600,13 @@ public class AutoFightJsonTask : ISoloTask
             // 执行前输出日志
             LogActionOnce(action.Name);
 
+            using var commandScope = forward?.TrackCommands();
             CombatCommand? lastSubCmd = null;
             foreach (var cmd in commands)
             {
                 if (_ct.IsCancellationRequested) break;
 
+                using var checking = cmd.Method == Method.Check ? RedArrowForward.YieldToMovement() : null;
                 cmd.Execute(combatScenes, lastSubCmd);
                 lastSubCmd = cmd;
 
@@ -664,16 +672,42 @@ public class AutoFightJsonTask : ISoloTask
         }
     }
 
+    private bool TryLowerRedArrowView(RedArrowForward? forward)
+    {
+        if (_lastRedArrowAim || forward?.CanControl == false) return false;
+        (forward?.Input ?? InputHub.Foreground).Mouse.MoveMouseBy(0, (int)(RedArrowLookDownPixels * _dpi));
+        _lastRedArrowAim = true;
+        return true;
+    }
+
     // 后台截图不能进入无参暂停等待，动作结束时只取消本次旋转。
-    internal static async Task<Mat> CaptureRedArrowAsync(Func<Mat?> capture, RunnerContext runner, CancellationToken ct)
+    internal static async Task<Mat> CaptureRedArrowAsync(Func<Mat?> capture, RunnerContext runner, CancellationToken ct,
+        RedArrowForward? forward = null)
     {
         for (var attempt = 0; attempt <= 3; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            while (runner.IsSuspend)
+            while (runner.IsSuspend || forward?.CanControl == false)
+            {
+                forward?.Release();
                 await Task.Delay(RedArrowStepIntervalMs, ct);
+            }
 
-            if (capture() is { } image) return image;
+            if (capture() is { } image)
+            {
+                if (forward == null) return image;
+                try
+                {
+                    if (forward.CanControl && !image.Empty()) return image;
+                }
+                catch
+                {
+                    image.Dispose();
+                    throw;
+                }
+                image.Dispose();
+            }
+            forward?.Release();
             if (attempt > 0) await Task.Delay(30, ct);
         }
         throw new Exception("尝试多次后,截图失败!");
@@ -693,8 +727,11 @@ public class AutoFightJsonTask : ISoloTask
     ///   5. 每步均附带按比例向下下压，保持视角最低。
     /// 注意：方向符号需真机标定（原神视角旋转方向与图像角度符号的关系无法静态确定）。
     /// </summary>
-    private async Task RedArrowAimLoopAsync(CancellationToken ct)
+    private async Task RedArrowAimLoopAsync(CancellationToken ct, RedArrowForward? forward)
     {
+        // 取消时无需等截图返回。异常退出也必须在前台动作结束前释放本次前进键。
+        using var movement = forward;
+        using var cancellation = movement?.ReleaseOnCancellation() ?? default;
         // 每度像素系数（自适应力度）：初始保守，之后按红箭头收敛效果用 EMA 逐步调节
         double stepX = RedArrowInitialStepX;
         double? lastAngle = null; // 上一帧目标箭头角度，用于估算本次实际旋转角
@@ -703,8 +740,9 @@ public class AutoFightJsonTask : ISoloTask
 
         while (!ct.IsCancellationRequested)
         {
-            if (RunnerContext.Instance.IsSuspend)
+            if (RunnerContext.Instance.IsSuspend || forward?.CanControl == false)
             {
+                forward?.Release();
                 // 恢复后重新取角度，暂停期间的变化不能算作上次旋转的反馈。
                 lastAngle = null;
                 emaActual = 0;
@@ -712,12 +750,18 @@ public class AutoFightJsonTask : ISoloTask
                 continue;
             }
 
-            var source = TaskContext.Instance().Runtime?.Capture
+            // 动作开始时失焦，恢复后先补做低头，再采集新画面。
+            if (forward != null && TryLowerRedArrowView(forward))
+                await Task.Delay(RedArrowPauseMs, ct);
+
+            var version = forward?.Version ?? 0;
+            var source = (_redArrowMoveRuntime ?? TaskContext.Instance().Runtime)?.Capture
                          ?? throw new InvalidOperationException("截图器未初始化!");
-            var image = await CaptureRedArrowAsync(() => CaptureGameImageNoRetry(source), RunnerContext.Instance, ct);
+            var image = await CaptureRedArrowAsync(() => CaptureGameImageNoRetry(source), RunnerContext.Instance, ct, forward);
             using (var capture = new CaptureContent(image, 0, 0).CaptureRectArea)
             {
                 var angles = AvatarRecognition.FindRedArrowAngles(capture);
+                forward?.Update(angles.Count > 0, version);
                 if (angles.Count > 0)
                 {
                     // 始终以最接近屏幕顶部（-90°）的箭头作为目标
@@ -768,8 +812,12 @@ public class AutoFightJsonTask : ISoloTask
                         Logger.LogInformation("红箭头位置：{Pos}，角度差值 {Diff:F1}°，当前自适应旋转力度 {Adaptive:F0}",
                             posStr, absDev, stepX);
                     }
-                    if (ct.IsCancellationRequested || RunnerContext.Instance.IsSuspend) continue;
-                    InputHub.Foreground.Mouse.MoveMouseBy(
+                    if (ct.IsCancellationRequested || RunnerContext.Instance.IsSuspend || forward?.CanControl == false)
+                    {
+                        forward?.Release();
+                        continue;
+                    }
+                    (forward?.Input ?? InputHub.Foreground).Mouse.MoveMouseBy(
                         (int)(appliedStep * dir * _dpi),
                         (int)(RedArrowKeepDownRatio * appliedStep * _dpi));
                     lastAngle = bestAngle;
@@ -786,8 +834,12 @@ public class AutoFightJsonTask : ISoloTask
                         lastLogTime = DateTime.Now;
                         Logger.LogInformation("红箭头位置：无，角度差值 -，当前自适应旋转力度 {Adaptive:F0}", stepX);
                     }
-                    if (ct.IsCancellationRequested || RunnerContext.Instance.IsSuspend) continue;
-                    InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(RedArrowInitialStepX * RedArrowTargetRatio * RedArrowKeepDownRatio * _dpi));
+                    if (ct.IsCancellationRequested || RunnerContext.Instance.IsSuspend || forward?.CanControl == false)
+                    {
+                        forward?.Release();
+                        continue;
+                    }
+                    (forward?.Input ?? InputHub.Foreground).Mouse.MoveMouseBy(0, (int)(RedArrowInitialStepX * RedArrowTargetRatio * RedArrowKeepDownRatio * _dpi));
                 }
             }
             await Task.Delay(RedArrowStepIntervalMs, ct);

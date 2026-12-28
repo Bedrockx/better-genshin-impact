@@ -402,6 +402,7 @@ public class Avatar
     /// </summary>
     private void PerformUnstuckAction(CancellationToken ct)
     {
+        using var movement = RedArrowForward.YieldToMovement();
         var direction = UnstuckDirections[UnstuckRandom.Next(4)];
         Logger.LogWarning("切换角色卡住，执行脱困（方向：{Dir}）", direction);
 
@@ -919,6 +920,7 @@ public class Avatar
             return;
         }
 
+        using var movement = RedArrowForward.YieldToMovement(vk);
         InputHub.Foreground.Keyboard.KeyDown(vk);
         Sleep(ms); // 行走不能被cts取消
         InputHub.Foreground.Keyboard.KeyUp(vk);
@@ -1230,17 +1232,23 @@ public class Avatar
     // 鼠标键（VK_LBUTTON、VK_RBUTTON、VK_MBUTTON、VK_XBUTTON1、VK_XBUTTON2）由输入通道转成对应的鼠标键
     public void KeyDown(string key)
     {
-        InputHub.Foreground.Keyboard.KeyDown(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+        var vk = KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key));
+        using var movement = RedArrowForward.YieldToMovement(vk);
+        InputHub.Foreground.Keyboard.KeyDown(vk);
     }
 
     public void KeyUp(string key)
     {
-        InputHub.Foreground.Keyboard.KeyUp(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+        var vk = KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key));
+        using var movement = RedArrowForward.YieldToMovement(vk);
+        InputHub.Foreground.Keyboard.KeyUp(vk);
     }
 
     public void KeyPress(string key)
     {
-        InputHub.Foreground.Keyboard.KeyPress(KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key)));
+        var vk = KeyBindingsSettingsPageViewModel.MappingKey(User32Helper.ToVk(key));
+        using var movement = RedArrowForward.YieldToMovement(vk);
+        InputHub.Foreground.Keyboard.KeyPress(vk);
     }
 
     /// <summary>
