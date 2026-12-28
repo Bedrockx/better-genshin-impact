@@ -17,7 +17,6 @@ using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -506,7 +505,6 @@ public static class AvatarSpecialAction
                                         }
                                         Sleep(16, smoothRotateCts.Token);
                                     }
-                                    Logger.LogInformation("恰斯卡特化：平滑转动停止，往回转补偿（目标 {Target:F0}°±5°）", targetAngle);
                                 }
                             }
                             finally
@@ -692,13 +690,11 @@ public static class AvatarSpecialAction
                                     {
                                         double factor = Math.Clamp(expected / predicted, 1.0, 5.0);
                                         rotateX *= factor;
-                                        Logger.LogInformation("自适应旋转角：预测单次{Predicted:F2}°，将旋转力度调整为{Factor:F2}倍", predicted, factor);
                                     }
                                     else if (predicted > expected)
                                     {
                                         double factor = Math.Clamp(expected / predicted, 0.2, 1.0);
                                         rotateX *= factor;
-                                        Logger.LogInformation("自适应旋转角：预测单次{Predicted:F2}°，将旋转力度调整为{Factor:F2}倍", predicted, factor);
                                     }
                                     // 实际角度与预期偏差过大：跳过后续步骤，先用角度差值补转
                                     if (actual < expected * 0.6 || actual > expected * 1.3)
@@ -706,7 +702,6 @@ public static class AvatarSpecialAction
                                         // 角度差值（正=向右补转，负=向左回补），用中位数比例换算为水平力度
                                         double diff = expected - actual;
                                         double compensateX = diff / medianRatio;
-                                        Logger.LogInformation("自适应旋转角：实测{Actual:F2}°偏离预期{Expected:F0}°，补转{Diff:F2}°", actual, expected, diff);
                                         rotatedLastFrame = false; // 补转结果不计入下一次校准
                                         InputHub.Foreground.Mouse.MoveMouseBy((int)compensateX, (int)(visConfig.ChascaPressStrength * compensateX * 0.194));
                                         Sleep(frameIntervalMs, avatar.Ct); // 补转后额外等待一个帧间隔
@@ -779,14 +774,10 @@ public static class AvatarSpecialAction
 
                                     // 恰斯卡子弹识别：六个槽位的元素状态（空/风/火/水/雷/冰）
                                     var bullets = RecognizeChascaBullets(capture, visConfig.ChascaBulletThreshold);
-                                    // 每帧输出识别到的子弹序列（元素名）
-                                    string[] elementNames = ["空", "风", "火", "水", "雷", "冰"];
-                                    Logger.LogInformation("恰斯卡子弹序列: {Bullets}", string.Join(",", bullets.Select(b => elementNames[(int)b])));
 
                                     // 子弹框识别：子弹框不存在（<0.5）时视为正在进行子弹喷射，更新时间
                                     if (ChascaIsSpraying(capture))
                                     {
-                                        Logger.LogInformation("检测到子弹发射");
                                         lastEventTime = DateTime.UtcNow;
                                         cumulativeRotation = 0; // 识别到子弹喷射，累计旋转重新计数
                                         stableTimeMultiplier = 2; // 喷射后下一次稳定时间判定阈值翻倍
@@ -859,7 +850,6 @@ public static class AvatarSpecialAction
                                                     Volatile.Write(ref smoothStepX,
                                                         (int)Math.Max(1, lastMedianRatio > 0 ? stepDeg / lastMedianRatio : rotateX * 0.1));
                                                     smoothStepInitialized = true;
-                                                    Logger.LogInformation("恰斯卡特化：平滑转动开始（每步约{F0}°，转速自适应调节）", stepDeg);
                                                 }
                                             }
                                             Volatile.Write(ref smoothRotateRequested, true);
@@ -872,7 +862,6 @@ public static class AvatarSpecialAction
                                             // 未开始连续旋转：等待稳定时间后触发第一次旋转（单次旋转角度的一半）
                                             if ((DateTime.UtcNow - lastEventTime).TotalSeconds > chascaStableTime * stableTimeMultiplier)
                                             {
-                                                Logger.LogInformation("恰斯卡特化：无血条且无伤害数字，开始连续旋转索敌（每帧{F0}°）", rotateStepAngle / 2);
                                                 RotateStep(rotateStepAngle / 2);
                                                 continuousRotating = true;
                                                 stableTimeMultiplier = 1;
@@ -1010,8 +999,6 @@ public static class AvatarSpecialAction
 
                 // 梦见月特化启动：先大幅低头，再无条件点按一次 E，避免 E 的启动动画吞掉低头输入。
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
-                Logger.LogInformation("梦见月瑞希特化：已发送初始低头输入，幅度 {Pixels}",
-                    (int)(MizukiLookDownPixels * dpi));
                 Sleep(50, avatar.Ct);
                 WaitForMizukiInput(avatar.Ct);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
@@ -1026,14 +1013,10 @@ public static class AvatarSpecialAction
                 var stepX = initialStepX;
                 var emaActualDegrees = 0d;
                 double? lastAngle = null;
-                var lastArrowLogTime = DateTime.MinValue;
                 var lastDrawUpdateTime = DateTime.MinValue;
                 var skippedFinishChecks = 0;
                 var finishConfig = new AutoFightTask.TaskFightFinishDetectConfig(
                     AvatarRecognition.CurrentAutoFightParam?.FinishDetectConfig ?? new AutoFightParam.FightFinishDetectConfig());
-                var frameStatsWindowStart = Stopwatch.GetTimestamp();
-                var frameStatsTotalMs = 0d;
-                var frameStatsCount = 0;
 
                 while (!avatar.Ct.IsCancellationRequested
                        && (DateTime.UtcNow - startTime).TotalMilliseconds < maxDurationMs)
@@ -1046,7 +1029,6 @@ public static class AvatarSpecialAction
                         Sleep(MizukiFrameIntervalMs, avatar.Ct);
                         continue;
                     }
-                    var frameStart = Stopwatch.GetTimestamp();
                     var drawList = new List<MaskWindowDrawingShape>();
 
                     // 每轮只截取一次，状态、箭头和战斗结束检测的可见目标判断共用当前帧；
@@ -1074,13 +1056,6 @@ public static class AvatarSpecialAction
                         {
                             var arrowRects = new List<OpenCvSharp.Rect>();
                             var redArrows = AvatarRecognition.FindRedArrowAngles(capture, arrowRects);
-                            if ((DateTime.UtcNow - lastArrowLogTime).TotalMilliseconds >= 500)
-                            {
-                                lastArrowLogTime = DateTime.UtcNow;
-                                Logger.LogDebug("梦见月瑞希特化：上车={DashExists}，红箭头数量={ArrowCount}",
-                                    dashExists, redArrows.Count);
-                            }
-
                             if (drawResults)
                             {
                                 foreach (var rect in arrowRects)
@@ -1178,7 +1153,6 @@ public static class AvatarSpecialAction
                                     finishConfig, capture, avatar.Ct, ref skippedFinishChecks);
                                 if (fightFinished)
                                 {
-                                    Logger.LogInformation("梦见月瑞希特化：检测到战斗结束，提前退出");
                                     break;
                                 }
 
@@ -1190,20 +1164,6 @@ public static class AvatarSpecialAction
                     }
 
                     Sleep(MizukiFrameIntervalMs, avatar.Ct);
-
-                    frameStatsTotalMs += (Stopwatch.GetTimestamp() - frameStart) * 1000d / Stopwatch.Frequency;
-                    frameStatsCount++;
-                    var statsWindowElapsedMs = (Stopwatch.GetTimestamp() - frameStatsWindowStart) * 1000d /
-                                               Stopwatch.Frequency;
-                    if (statsWindowElapsedMs >= 1000 && frameStatsCount > 0)
-                    {
-                        Logger.LogInformation(
-                            "梦见月瑞希特化：过去 {WindowMs:F0} ms 完成 {FrameCount} 帧，平均帧耗时 {AverageFrameMs:F1} ms",
-                            statsWindowElapsedMs, frameStatsCount, frameStatsTotalMs / frameStatsCount);
-                        frameStatsWindowStart = Stopwatch.GetTimestamp();
-                        frameStatsTotalMs = 0;
-                        frameStatsCount = 0;
-                    }
                 }
             }
             finally
@@ -1369,8 +1329,6 @@ public static class AvatarSpecialAction
             if (hasEnemyBar || hasDamageNumber || hasRedArrow)
             {
                 skippedChecks++;
-                Logger.LogDebug("梦见月瑞希特化：检测到战斗目标，跳过结束检查（连续跳过 {Count} 次）",
-                    skippedChecks);
                 return false;
             }
         }
@@ -1642,7 +1600,8 @@ public static class AvatarSpecialAction
                                 Logger.LogInformation("阿蕾奇诺重击特化：收契成功（{Before:F1}% → {After:F1}%）", bondBeforeCharge, reBond);
                                 return true;
                             }
-                            Logger.LogInformation("阿蕾奇诺重击特化：收契未生效，重试（{Attempt}/2）", attempt + 1);
+                            if (attempt == 0)
+                                Logger.LogInformation("阿蕾奇诺重击特化：收契未生效，重试一次");
                         }
                         Logger.LogInformation("阿蕾奇诺重击特化：重击收契 2 次均未生效");
                         return false;
@@ -1691,8 +1650,12 @@ public static class AvatarSpecialAction
 
                         // 读契量与红血（契区域统一截取一次）
                         using var capture = CaptureToRectArea();
+#if DEBUG
                         var bondDebugInfo = debugLogEnabled ? new BondMeasureDebugInfo() : null; // 勾选调试日志时收集识别中间数据
                         var bondPercent = MeasureBondPercent(capture, bondDebugInfo);
+#else
+                        var bondPercent = MeasureBondPercent(capture);
+#endif
                         var redBlood = IsArlecchinoRedBlood(capture);
 
                         // 调试输出：叠加层绘制契区域与红血检测区域（仅勾选调试日志时绘制，未勾选时清空）
@@ -1727,6 +1690,7 @@ public static class AvatarSpecialAction
                             lastDebugLogTime = now;
                             Logger.LogInformation("阿蕾奇诺普攻特化：契量 {BondPercent:F1}%，红血={RedBlood}，E就绪={EReady}，E-CD={ERemainingCd:F1}s，Q就绪={QReady}",
                                 bondPercent, redBlood, eReady, eRemainingCd, burstReady);
+#if DEBUG
 
                             // 契量识别详情（MeasureBondPercent 已按调试开关收集中间数据）
                             if (bondDebugInfo != null)
@@ -1744,6 +1708,7 @@ public static class AvatarSpecialAction
                                         string.Join(" | ", bondDebugInfo.Components.Select(c => $"L{c.Label}:跨度{c.Width}px@({c.Left},{c.Top})高{c.Height}面积{c.Area}")));
                                 }
                             }
+#endif
                         }
 
                         // ① 放 E 挂印记（E 无 CD 且已过 E 强制冷却时；Q 已刷新则强制冷却视为清除）。
@@ -1951,6 +1916,7 @@ public static class AvatarSpecialAction
         // 取上下带最左中靠右的（契较少的一层）作为契左边缘
         var bondLeftX = Math.Max(upperLeftX, lowerLeftX);
 
+#if DEBUG
         // 连通域统计仅用于调试（分量明细），不参与契量计算
         using var labels = new Mat();
         using var stats = new Mat();
@@ -1971,16 +1937,19 @@ public static class AvatarSpecialAction
                     stats.At<int>(i, (int)ConnectedComponentsTypes.Area)));
             }
         }
+#endif
 
         // 契量 = (区域宽 − 契左边缘) / 区域宽 × 200（契空时左边缘=宽 → 0）
         var percent = (bondRect.Width - bondLeftX) / (double)bondRect.Width * 200.0;
 
+#if DEBUG
         if (debugInfo != null)
         {
             FillBondDebugInfo(debugInfo, ra, lower, upper, numLabels, count,
                 upperPercent: (bondRect.Width - upperLeftX) / (double)bondRect.Width * 100.0,
                 lowerPercent: (bondRect.Width - lowerLeftX) / (double)bondRect.Width * 100.0, percent);
         }
+#endif
 
         return percent;
     }
@@ -2377,7 +2346,7 @@ public static class AvatarSpecialAction
     }
 
     /// <summary>
-    /// 恰斯卡飞行子弹识别：识别全部六个槽位（供日志完整输出），对每个槽位用对应元素模型评分，
+    /// 恰斯卡飞行子弹识别：识别全部六个槽位，对每个槽位用对应元素模型评分，
     /// 取最高且超过阈值的元素（阈值由配置指定，默认 0.5）；该槽位没有任何可用模型（缺失）时直接返回空（0）
     /// 序列变化比较时忽略槽位 1 和槽位 6（见 ChascaSeqEquals）
     /// </summary>
