@@ -99,13 +99,6 @@ public sealed class LoginRecoveryStateMachine : ILoginRecoveryStateMachine
             _logger.LogError(e, "登录恢复状态机执行失败");
             return Fail(e.Message);
         }
-        finally
-        {
-            if (State is not LoginRecoveryState.Succeeded)
-            {
-                _logger.LogWarning("网络恢复未完成，保留暂停门控等待下一次探测");
-            }
-        }
     }
 
     private LoginRecoveryResult Fail(string message)

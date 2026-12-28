@@ -26,6 +26,7 @@ public sealed class NetworkHealthMonitor : INetworkHealthMonitor
     private Task _cancelCallbacks = Task.CompletedTask;
     private DateTimeOffset _lastCheckAt = DateTimeOffset.MinValue;
     private NetworkHealthSnapshot? _lastSnapshot;
+    private string? _lastRecoveryWarning;
 
     public NetworkHealthMonitor(INetworkHealthProbe probe, INetworkPauseGate pauseGate,
         ILoginRecoveryStateMachine recoveryStateMachine, ILogger<NetworkHealthMonitor> logger,
@@ -152,8 +153,12 @@ public sealed class NetworkHealthMonitor : INetworkHealthMonitor
                     if (NetworkHealthDecisions.ShouldPause(snapshot, FailureThreshold))
                     {
                         _pauseGate.EnterNetworkPause(snapshot);
-                        _logger.LogWarning("网络探测失败，任务已暂停：{Status}，连续失败 {Count} 次", snapshot.Status,
-                            snapshot.ConsecutiveFailures);
+                        if (snapshot.ConsecutiveFailures == FailureThreshold)
+                        {
+                            _lastRecoveryWarning = null;
+                            _logger.LogWarning("网络探测失败，任务已暂停：{Status}，连续失败 {Count} 次", snapshot.Status,
+                                snapshot.ConsecutiveFailures);
+                        }
                     }
                     return;
                 }
@@ -161,8 +166,10 @@ public sealed class NetworkHealthMonitor : INetworkHealthMonitor
             }
 
             var result = await _recoveryStateMachine.RecoverAsync(token).ConfigureAwait(false);
-            if (!result.Succeeded && !token.IsCancellationRequested)
+            // 探测会持续重试，同一轮恢复只在失败原因变化时提示。
+            if (!result.Succeeded && !token.IsCancellationRequested && result.Message != _lastRecoveryWarning)
                 _logger.LogWarning("网络已连通但恢复流程未完成：{Message}", result.Message);
+            _lastRecoveryWarning = result.Succeeded ? null : result.Message;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception e)
@@ -200,5 +207,6 @@ public sealed class NetworkHealthMonitor : INetworkHealthMonitor
         _pauseGate.ClearNetworkPause();
         _lastCheckAt = DateTimeOffset.MinValue;
         _lastSnapshot = null;
+        _lastRecoveryWarning = null;
     }
 }
