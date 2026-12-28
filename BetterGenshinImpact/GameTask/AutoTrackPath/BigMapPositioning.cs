@@ -41,7 +41,9 @@ internal readonly struct BigMapPositioning(TpConfig config, ILogger? logger = nu
         var result = Try(first);
         if (result.HasValue) return result;
 
+#if DEBUG
         logger?.LogDebug("大地图首选定位未获得可信结果，切换至{Method}", networkFirst ? "原有定位" : "传送点网络");
+#endif
         return Try(second);
     }
 
@@ -127,8 +129,10 @@ internal readonly struct BigMapPositioning(TpConfig config, ILogger? logger = nu
         // 霜月的网络档位可超过 6。仍用原始读数校验滑块，拟合先验为 2.361 / 网络档位。
         double scaleFactor = LandmarkPixelsPerUnit * (level / networkZoom);
         var grid = locator.EstimateGrid(icons, gray.Width, level, scaleFactor, out var scale, gray.Height);
+#if DEBUG
         logger?.LogDebug("传送点网络定位，地图 {Map}，滑块读数 {Zoom:F2}，网络档位 {NetworkZoom:F2}，网络比例 {Scale:F4}，内点 {Count}，误差 {Rms:F2} px",
             mapName, level, networkZoom, scale, grid?.LandmarkCount ?? 0, grid?.ErrorPx);
+#endif
         return grid;
     }
 }
