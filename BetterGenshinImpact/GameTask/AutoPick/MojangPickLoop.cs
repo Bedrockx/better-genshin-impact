@@ -233,20 +233,13 @@ public sealed class MojangPickLoop
         var previousGroupName = _filter.CurrentGroupName;
         _filter.SetCurrentGroup(groupName, groupConfig);
 
-        // 配置组切换时（含进入配置组）输出一次生效的额外名单
-        if (groupName is not null && previousGroupName != groupName)
+        // 仅在切换至有额外名单的配置组时报告一次，不展开整份名单。
+        if (groupName is not null && previousGroupName != groupName && LogLevel >= 1
+            && groupConfig is { WhiteList.Count: > 0 } or { BlackList.Count: > 0 })
         {
-            LogGroupListApplied(groupName, groupConfig);
+            _logger.LogInformation("自动拾取已应用配置组 {Group} 的额外名单，白名单 {White} 项，黑名单 {Black} 项",
+                groupName, groupConfig.WhiteList?.Count ?? 0, groupConfig.BlackList?.Count ?? 0);
         }
-    }
-
-    /// <summary>配置组拾取名单生效时输出日志（仅在进入/切换配置组时输出一次）。</summary>
-    private void LogGroupListApplied(string groupName, AutoPickGroupConfig? groupConfig)
-    {
-        var white = groupConfig is { WhiteList.Count: > 0 } ? string.Join("、", groupConfig.WhiteList) : "无";
-        var black = groupConfig is { BlackList.Count: > 0 } ? string.Join("、", groupConfig.BlackList) : "无";
-        _logger.LogInformation(
-            "启动自动拾取（配置组：{Group}），额外白名单：{White}，额外黑名单：{Black}", groupName, white, black);
     }
 
     /// <summary>
@@ -410,10 +403,9 @@ public sealed class MojangPickLoop
             bool wait = _learning.Observe(now, foundRectArea.Y, result, HasScrollIcon(content.CaptureRectArea),
                 result is { } row && ShouldInteract(row.Name));
             var after = _learning.Timing;
-            if (LogLevel >= 2 && !ReferenceEquals(before, after))
+            if (before.InteractionMs != after.InteractionMs && LogLevel >= 2)
             {
-                _logger.LogInformation("莫版学习 交互={Delay:F1}ms/{Switches} 连点={Repeat:F1}ms/{Repeats} 滚后={Wheel}ms 及时轮={Timely} 失败轮={Failed}",
-                    after.InteractionMs, after.Switches, after.RepeatMs, after.Repeats, after.WheelMs, after.TimelyRounds, after.FailedRounds);
+                _logger.LogInformation("莫版拾取将交互后等待调整为 {Delay:F1} 毫秒", after.InteractionMs);
             }
             if (wait) return;
         }
@@ -535,19 +527,6 @@ public sealed class MojangPickLoop
             : new MojangPickLearning.KeyDelays(config.InteractionDelay, repeatFInterval);
         repeatFInterval = delays.Repeat;
         int afterDelay = delays.After;
-        if (_learning.Active)
-        {
-            if (LogLevel >= 2)
-            {
-                _logger.LogInformation("莫版学习批次 档位={Level} 首行={First} 数量={Count} 交互={Delay:F1}ms 连点={Repeat}ms 滚后={Wheel}ms 连点样本={Samples}",
-                    config.MojangLearningLevel, r.Name, plan.Rows.Count, afterDelay,
-                    repeatFInterval, _learning.Timing.WheelMs, _learning.Timing.Repeats);
-            }
-        }
-        if (plan.Rows.Count >= 2 && LogLevel >= 1)
-        {
-            _logger.LogInformation("启用连点拾取，连点{N}次，间隔{Interval}毫秒", plan.Rows.Count, repeatFInterval);
-        }
 
         // 单按试交互后等待，两按试唯一的键间等待。只计时，不插入额外等待或截图。
         long trialWait = -1;
@@ -574,10 +553,9 @@ public sealed class MojangPickLoop
         var old = _learning.Timing;
         _learning.EndPrompt(now);
         var state = _learning.Timing;
-        if (!ReferenceEquals(old, state) && LogLevel >= 2)
+        if (old.WheelMs != state.WheelMs && LogLevel >= 2)
         {
-            _logger.LogInformation("莫版回顶 及时轮={Timely} 失败轮={Failed} 滚后={Wheel}ms",
-                state.TimelyRounds, state.FailedRounds, state.WheelMs);
+            _logger.LogInformation("莫版拾取将滚轮后等待调整为 {Wheel} 毫秒", state.WheelMs);
         }
     }
 
@@ -725,11 +703,6 @@ public sealed class MojangPickLoop
         _learning.Scrolled(started, end, bottomY, bottomRow, oneDown && bottomY > 0, trial);
         if (oneDown && _scope.Confirm == 0 && nextBottom is { } row && !ShouldInteract(row.Name))
             _learning.ExpectBottom(nextY, row, end);
-        if (LogLevel >= 2 && bottomY > 0)
-        {
-            _logger.LogInformation("莫版底部下滚 当前={Current} Y={Y} 前滚间隔={Gap}ms 滚后={Wheel}ms",
-                bottomRow?.Name, bottomY, _learning.LastGapMs, _learning.Timing.WheelMs);
-        }
     }
 
     /// <summary>仅限已核实的本机前台，保留滚轮原始 delta 单位和自定义距离。</summary>
@@ -794,7 +767,7 @@ public sealed class MojangPickLoop
     }
 
     /// <summary>
-    /// 黑名单命中日志：常规级别节流 1s，调试级别每次输出并追加识别详情。
+    /// 黑名单命中日志：常规级别节流 1s，调试级别的识别详情已在当前行输出。
     /// </summary>
     private void LogBlocked(MojangMatchResult r)
     {
@@ -806,10 +779,6 @@ public sealed class MojangPickLoop
         if (LogLevel >= 2 || ThrottleBlockedLog())
         {
             _logger.LogInformation("识别到{Name}，不交互", r.Name);
-            if (LogLevel >= 2)
-            {
-                LogDetail(r);
-            }
         }
     }
 
@@ -881,8 +850,6 @@ public sealed class MojangPickLoop
                     var s = MojangMatch.Instance.GetSimilarity(rois[i], rois[j]);
                     if (s < threshold)
                     {
-                        _logger.LogInformation("自动截图：最近{Count}次截图互相匹配度不足（{Score:F3} < {Threshold:F3}），画面不稳定，跳过保存",
-                            rois.Count, s, threshold);
                         return;
                     }
                 }
@@ -901,7 +868,6 @@ public sealed class MojangPickLoop
             var colorDir = Path.Combine(ScreenshotRootDir, ColorNames[colorIndex]);
             if (MojangMatch.Instance.FindDuplicate(roi, colorDir, TaskContext.Instance().Config.AutoPickConfig.MojangMatchThreshold))
             {
-                _logger.LogInformation("自动截图：{Name} 与已有截图重复，跳过保存", name);
                 return;
             }
 
