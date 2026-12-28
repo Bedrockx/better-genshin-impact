@@ -195,7 +195,9 @@ internal sealed class MapMarkerPanel : IDisposable
                 throw new InvalidOperationException("无法确认仅选中牛头，停止清理。");
             if (flow.Advance(screen, clock.ElapsedMilliseconds))
             {
+#if DEBUG
                 Logger.LogDebug("标记导航，点击 {State} {Button}", screen.State, screen.Button);
+#endif
                 CheckFrame(runtime, frame, width, height, ct);
                 frame.ClickTo(screen.Button.X, screen.Button.Y);
                 clock.Restart();

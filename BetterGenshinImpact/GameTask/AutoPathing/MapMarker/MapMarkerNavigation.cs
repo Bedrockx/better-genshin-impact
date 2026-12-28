@@ -91,8 +91,10 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
         CancellationToken ct, Action<ImageRegion> endJudgment)
     {
         ct.ThrowIfCancellationRequested();
+#if DEBUG
         if (movement.FacingOnly) Logger.LogInformation("标记导航 原地朝向 {Point}", destination);
         else Logger.LogInformation("标记导航 前往 {Point}，移动模式 {Mode}", destination, movement.MoveMode);
+#endif
         _completed = null;
         var tracked = await TrackBullAsync(movement, destination, ct);
         var result = await new MarkerWalker(runtime).RunAsync(ct,
@@ -116,7 +118,9 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
         using var panel = new MapMarkerPanel();
         using var detector = new MapTargetDetector();
         var mapName = movement.Map.ToString();
+#if DEBUG
         Logger.LogInformation("标记导航 准备停止追踪 {Point}，原追踪牛头 {Bull}，原缩放 {Zoom:F2}", destination, completed.Bull, completed.Zoom);
+#endif
         int width, height;
         Stopwatch? opening;
         using (var main = CaptureFrame(runtime, ct))
@@ -190,7 +194,9 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                     if (choice.Step == MarkerStep.Obstructed)
                     {
                         zoomLimit = Math.Min(level, zoom);
+#if DEBUG
                         Logger.LogDebug("标记导航 停止追踪有邻近的牛头遮挡，缩放 {Zoom:F2}，位置 {Pixel}，本档不点击", zoom, choice.Pixel);
+#endif
                         break;
                     }
                 }
@@ -200,8 +206,10 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                     previous = view;
                     continue;
                 }
+#if DEBUG
                 Logger.LogDebug("标记导航 停止追踪定位 {Step}，缩放 {Zoom:F2}，投影 {Projected}，位置 {Pixel}",
                     choice.Step, zoom, projected, choice.Pixel);
+#endif
                 MapMarkerPanel.CheckFrame(runtime, frame, width, height, ct);
                 if (choice.Step == MarkerStep.Outside && movement.FacingOnly && !moved)
                 {
@@ -382,7 +390,9 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
                     blocked = true;
                     zoomLimit = MarkerPlacement.ZoomForClearance(view.Value.Zoom, level, distance, width, destination, moved);
                     zoomCenter = view.Value.Grid.WorldCenter(width, height);
+#if DEBUG
                     Logger.LogInformation("标记导航 目标距角色 {Distance:F1} px，放大后重新定位", distance);
+#endif
                     break;
                 }
                 if (selection == MarkerStep.Reuse)
@@ -525,8 +535,10 @@ internal sealed class MapMarkerNavigation(GameRuntime runtime, TpTask tp)
 
                 void Click(Point pixel)
                 {
+#if DEBUG
                     Logger.LogDebug("标记导航 {Step}，缩放 {Zoom:F2}，投影 {Projected}，点击 {Pixel}",
                         plan.Choice.Step, plan.Zoom, plan.Projected, pixel);
+#endif
                     MapMarkerPanel.CheckFrame(runtime, frame, width, height, ct);
                     frame.ClickTo(pixel.X, pixel.Y);
                 }

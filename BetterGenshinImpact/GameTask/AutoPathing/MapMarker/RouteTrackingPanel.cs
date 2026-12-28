@@ -64,9 +64,11 @@ internal sealed class RouteTrackingPanel(bool stopping = false)
             using var frame = MapMarkerNavigation.CaptureFrame(runtime, ct);
             var screen = panel.Read(frame.CacheGreyMat, PinState.ExistingBull, stopping);
             var step = Advance(screen);
+#if DEBUG
             if (step != TrackStep.Wait || i == 0 || i == 24)
                 Logger.LogDebug("标记追踪面板 {Panel}，按钮 {Button}，操作 {Step}，目标 {At}",
                     screen.State, screen.Tracking, step, step is TrackStep.ClickChoice or TrackStep.ClickStop ? (Point?)screen.Button : null);
+#endif
             if (step == TrackStep.Wait)
             {
                 if (i >= 24)

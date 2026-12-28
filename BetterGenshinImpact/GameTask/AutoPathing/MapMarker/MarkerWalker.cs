@@ -36,7 +36,9 @@ internal sealed class MarkerWalker(GameRuntime runtime)
         var node = new SingleNodeNavigator(0, leg);
         Task? tap = null;
         CancellationTokenSource? tapCancellation = null;
+#if DEBUG
         string? lastState = null;
+#endif
         string? previousScene = null;
         bool pausePending = false;
         Func<Mat?> capture = () => CaptureGameImageNoRetry(runtime.Capture);
@@ -107,6 +109,7 @@ internal sealed class MarkerWalker(GameRuntime runtime)
                         tap != null, flying, heldMs, expiredAt, plainSince);
                 }
 
+#if DEBUG
                 if (command.State != lastState || command.TapKey != null)
                 {
                     Logger.LogDebug("标记导航 {State}，{Kind}，距离 {Distance:F2}，微调 {Key} {Ms} ms",
@@ -114,6 +117,7 @@ internal sealed class MarkerWalker(GameRuntime runtime)
                         command.TapKey, command.TapMs);
                     lastState = command.State;
                 }
+#endif
                 if (command.Finished) return command;
 
                 if (command.TapKey is char key)
