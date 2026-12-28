@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
@@ -38,8 +39,6 @@ public class RedArrowAimTests
         var saved = JObject.FromObject(action)["RedArrowAim"]!;
         Assert.Equal(JTokenType.String, saved.Type);
         Assert.Equal(expected, saved.Value<string>());
-        if (expected != "aimAndMove")
-            Assert.Null(RedArrowForward.Create(action.RedArrowAim, null, CancellationToken.None));
     }
 
     [Fact]
@@ -80,17 +79,16 @@ public class RedArrowAimTests
         using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, runner, cts.Token, () => true);
         move.Update(true, move.Version);
         int attempts = 0;
-        using var frame = await AutoFightJsonTask.CaptureRedArrowAsync(() =>
+        using var frame = await move.CaptureAsync(() =>
         {
             if (++attempts == 1) return null;
             Assert.False(input.IsKeyDown(VK.VK_W));
             return new Mat(1, 1, MatType.CV_8UC1);
-        }, runner, cts.Token, move);
+        });
         Assert.Equal(2, attempts);
         move.Update(true, move.Version);
         runner.IsSuspend = true;
-        var pending = AutoFightJsonTask.CaptureRedArrowAsync(() => throw new InvalidOperationException(),
-            runner, cts.Token, move);
+        var pending = move.CaptureAsync(() => throw new InvalidOperationException());
         Assert.False(input.IsKeyDown(VK.VK_W));
         move.Update(true, move.Version);
         Assert.False(input.IsKeyDown(VK.VK_W));
@@ -192,11 +190,11 @@ public class RedArrowAimTests
         using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, runner, cts.Token, () => ready);
         move.Update(true, 0);
         using var stale = new Mat(1, 1, MatType.CV_8UC1);
-        var pending = AutoFightJsonTask.CaptureRedArrowAsync(() =>
+        var pending = move.CaptureAsync(() =>
         {
             ready = false;
             return stale;
-        }, runner, cts.Token, move);
+        });
         Assert.True(stale.IsDisposed);
         Assert.False(input.IsKeyDown(VK.VK_W));
         cts.Cancel();
@@ -243,6 +241,254 @@ public class RedArrowAimTests
         Assert.Equal(new[] { "+VK_W", "-VK_W" }, input.Events);
     }
 
+    /// <summary>仅对准模式既不发键也不接管移动。</summary>
+    [Fact]
+    public void AimOnlyDoesNotReadOrClaimMovement()
+    {
+        var input = new RecordingChannel { OnQueryForward = () => throw new InvalidOperationException() };
+        using var move = new RedArrowForward(input, VK.VK_NONAME, VK.VK_NONAME, new RunnerContext(), default, () => true);
+        Assert.False(move.CanMove);
+        using var tracked = move.TrackCommands();
+        Assert.Null(RedArrowForward.YieldToMovement());
+        move.Update(true, 0);
+        move.Update(false, 0);
+        Assert.Empty(input.Events);
+    }
+
+    /// <summary>短暂停跨过取帧时丢弃旧图，即使已经连续三次空图也能重取。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task CompletedPauseWhileCapturingRequiresANewFrame(int failures)
+    {
+        var input = new RecordingChannel();
+        var runner = new RunnerContext();
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, runner, default, () => true);
+        move.Update(true, 0);
+        using var stale = new Mat(1, 1, MatType.CV_8UC1);
+        using var fresh = new Mat(1, 1, MatType.CV_8UC1);
+        int attempts = 0;
+        var result = await move.CaptureAsync(() =>
+        {
+            if (++attempts <= failures) return null;
+            if (attempts == failures + 1)
+            {
+                runner.IsSuspend = true;
+                runner.IsSuspend = false;
+                return stale;
+            }
+            Assert.False(input.IsKeyDown(VK.VK_W));
+            return fresh;
+        });
+        Assert.Same(fresh, result);
+        Assert.True(stale.IsDisposed);
+        Assert.Equal(failures + 2, attempts);
+        move.Update(true, 0);
+        Assert.True(input.IsKeyDown(VK.VK_W));
+    }
+
+    /// <summary>第四次取图恰逢暂停或失焦时，等待可取消，旧图不得算成截图失败。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvalidatedLastAttemptCanStillBeCancelled(bool pause)
+    {
+        var input = new RecordingChannel();
+        var runner = new RunnerContext();
+        var window = new GameWindow();
+        using var cts = new CancellationTokenSource();
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, runner, cts.Token, () => RedArrowForward.WindowReady(window));
+        using var stale = new Mat(1, 1, MatType.CV_8UC1);
+        int attempts = 0;
+        var invalidated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = move.CaptureAsync(() =>
+        {
+            if (++attempts < 4) return null;
+            runner.IsSuspend = pause;
+            window.IsForeground = pause;
+            invalidated.SetResult();
+            return stale;
+        });
+
+        await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.True(stale.IsDisposed);
+        Assert.Equal(4, attempts);
+        Assert.Empty(input.Events);
+    }
+
+    /// <summary>跨暂停的识别结果不能触发按键或转向。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PauseAfterCaptureOrDuringKeyLookupInvalidatesCommands(bool duringLookup)
+    {
+        var runner = new RunnerContext();
+        var input = new RecordingChannel();
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, runner, default, () => true);
+        // 取帧结束到发键前完成暂停和恢复。
+        void PauseOnce()
+        {
+            runner.IsSuspend = true;
+            runner.IsSuspend = false;
+        }
+        if (duringLookup) input.OnQueryForward = PauseOnce;
+        else PauseOnce();
+        move.Update(true, 0);
+        Assert.False(move.CanUseFrame);
+        Assert.Empty(input.Events);
+    }
+
+    /// <summary>前台 check 已返回、后台还在取图或持键时，红箭头不能抢按或提前松键。</summary>
+    [Fact]
+    public async Task QueuedCheckOwnsMovementThroughActualKeyUp()
+    {
+        var input = new RecordingChannel();
+        using var cts = new CancellationTokenSource();
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, new RunnerContext(), cts.Token, () => true);
+        using var tracked = move.TrackCommands(cts);
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pressed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        move.Update(true, move.Version);
+        using (RedArrowForward.YieldToMovement())
+        {
+            RedArrowForward.QueueMovement(async token =>
+            {
+                await captured.Task.WaitAsync(token);
+                input.KeyDown(VK.VK_W);
+                pressed.SetResult();
+                try { await finish.Task.WaitAsync(token); }
+                finally { input.KeyUp(VK.VK_W); }
+            }, cts.Token);
+        }
+        int stale = move.Version;
+        move.Update(true, stale);
+        Assert.False(input.IsKeyDown(VK.VK_W));
+        captured.SetResult();
+        await pressed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        move.Update(false, stale);
+        Assert.True(input.IsKeyDown(VK.VK_W));
+        finish.SetResult();
+        await move.PendingMovement.WaitAsync(TimeSpan.FromSeconds(2));
+        move.Update(true, stale);
+        Assert.False(input.IsKeyDown(VK.VK_W));
+        move.Update(true, move.Version);
+        Assert.True(input.IsKeyDown(VK.VK_W));
+    }
+
+    /// <summary>取消时同时归还主方向和侧向，尚未启动的第二次检查不能补按。</summary>
+    [Fact]
+    public async Task CancellingQueuedCheckReleasesBothDirectionsAndSkipsPendingCheck()
+    {
+        using var cts = new CancellationTokenSource();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var input = new RecordingChannel { Deliver = key => { if (key == "+VK_A") held.TrySetResult(); } };
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, new RunnerContext(), cts.Token, () => true);
+        using var tracked = move.TrackCommands(cts);
+        RedArrowForward.QueueMovement(token => MoveForwardTask.HoldAsync(input, token, GIActions.MoveForward, GIActions.MoveLeft), cts.Token);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        bool late = false;
+        RedArrowForward.QueueMovement(_ => { late = true; return Task.CompletedTask; }, cts.Token);
+        cts.Cancel();
+        await move.PendingMovement.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(late);
+        Assert.Equal(new[] { "+VK_W", "+VK_A", "-VK_W", "-VK_A" }, input.Events);
+    }
+
+    /// <summary>取图后或主键已按下时暂停再恢复、失焦，不能再发下一键。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task InvalidatedCheckCannotSendLateDirection(bool afterPrimary, bool pause)
+    {
+        var runner = new RunnerContext();
+        var window = new GameWindow();
+        var input = new RecordingChannel();
+        using var action = new CancellationTokenSource();
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, runner, action.Token, () => RedArrowForward.WindowReady(window));
+        using var tracked = move.TrackCommands(action);
+        void Invalidate()
+        {
+            if (pause)
+            {
+                runner.IsSuspend = true;
+                runner.IsSuspend = false;
+            }
+            else window.IsForeground = false;
+        }
+
+        input.Deliver = key => { if (afterPrimary && key == "+VK_W") Invalidate(); };
+        RedArrowForward.QueueMovement(token =>
+        {
+            if (!afterPrimary) Invalidate();
+            return MoveForwardTask.HoldAsync(input, token, GIActions.MoveForward, GIActions.MoveLeft);
+        }, action.Token);
+        await move.PendingMovement.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(afterPrimary ? new[] { "+VK_W", "-VK_W" } : Array.Empty<string>(), input.Events);
+    }
+
+    /// <summary>脚本先按或后按前进键时，附属移动都不能在接管后补按或提前松键。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScriptTakesOverBeforeOrAfterCheckPresses(bool holding)
+    {
+        using var action = new CancellationTokenSource();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var input = new RecordingChannel { Deliver = key => { if (key == "+VK_A") reached.TrySetResult(); } };
+        using var move = new RedArrowForward(input, VK.VK_W, VK.VK_S, new RunnerContext(), action.Token, () => true);
+        using var tracked = move.TrackCommands(action);
+        RedArrowForward.QueueMovement(async token =>
+        {
+            if (!holding)
+            {
+                reached.SetResult();
+                await resume.Task; // 模拟取消后才返回的截图
+            }
+            await MoveForwardTask.HoldAsync(input, token, GIActions.MoveForward, GIActions.MoveLeft);
+        }, action.Token);
+
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        using (RedArrowForward.YieldToMovement(VK.VK_W))
+            input.KeyDown(VK.VK_W);
+        resume.SetResult();
+        await move.PendingMovement.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(input.IsKeyDown(VK.VK_W));
+        Assert.False(input.IsKeyDown(VK.VK_A));
+        Assert.Equal(holding ? new[] { "+VK_W", "+VK_A", "-VK_W", "-VK_A", "+VK_W" } : new[] { "+VK_W" }, input.Events);
+        input.KeyUp(VK.VK_W);
+    }
+
+    /// <summary>复苏或恢复传送接管后，两种模式都不再发送转向、下压或前进。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryStopsAimAndForwardWithoutCancellingFight(bool advance)
+    {
+        using var fight = new CancellationTokenSource();
+        using var action = CancellationTokenSource.CreateLinkedTokenSource(fight.Token);
+        var input = new RecordingChannel();
+        using var move = new RedArrowForward(input, advance ? VK.VK_W : VK.VK_NONAME, VK.VK_S,
+            new RunnerContext(), action.Token, () => true);
+        using var tracked = move.TrackCommands(action);
+        move.Update(true, 0);
+        Assert.True(move.TryRotate(1, 2));
+        RedArrowForward.StopForRecovery();
+        RedArrowForward.StopForRecovery();
+        Assert.True(move.Recovering);
+        Assert.True(action.IsCancellationRequested);
+        Assert.False(fight.IsCancellationRequested);
+        Assert.False(move.TryRotate(0, 1));
+        Assert.False(move.TryRotate(10, 2));
+        move.Update(true, move.Version);
+        Assert.Equal(advance ? new[] { "+VK_W", "1,2", "-VK_W" } : new[] { "1,2" }, input.Events);
+    }
+
     private sealed class GameWindow : IGameWindow
     {
         public nint Handle => 1;
@@ -257,12 +503,27 @@ public class RedArrowAimTests
         public void Dispose() { }
     }
 
-    private sealed class RecordingChannel : InputChannelBase
+    internal sealed class RecordingChannel : InputChannelBase
     {
         internal readonly List<string> Events = [];
         internal bool FailDown;
         internal Action<string>? Deliver;
         internal Action? OnQueryForward;
+
+        // 不读取实际键位配置，用固定的内存键模拟方向键交接。
+        public override IInputChannel SimulateAction(GIActions action, KeyType type = KeyType.KeyPress)
+        {
+            var key = action switch
+            {
+                GIActions.MoveForward => VK.VK_W,
+                GIActions.MoveLeft => VK.VK_A,
+                _ => throw new NotSupportedException()
+            };
+            if (type == KeyType.KeyDown) KeyDown(key);
+            else if (type == KeyType.KeyUp) KeyUp(key);
+            else throw new NotSupportedException();
+            return this;
+        }
 
         public override bool IsKeyDown(VK key)
         {
@@ -284,7 +545,7 @@ public class RedArrowAimTests
         }
 
         protected override void OnMouseButton(InputMouseButton button, bool down) => throw new NotSupportedException();
-        protected override void OnMoveBy(int dx, int dy) => throw new NotSupportedException();
+        protected override void OnMoveBy(int dx, int dy) => Events.Add($"{dx},{dy}");
         protected override void OnMoveTo(double absX, double absY) => throw new NotSupportedException();
         protected override void OnScroll(int clicks) => throw new NotSupportedException();
     }
