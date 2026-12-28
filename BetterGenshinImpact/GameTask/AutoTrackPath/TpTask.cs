@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Script.Dependence;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.MapMarker;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
@@ -149,7 +150,7 @@ public class TpTask
         public required double Error { get; init; }
     }
 
-    private readonly record struct MapProjectionTransform(
+    internal readonly record struct MapProjectionTransform(
         double ScaleX,
         double ScaleY,
         double OffsetX,
@@ -1292,7 +1293,8 @@ public class TpTask
         double requiredVisibleRadius,
         out Rect bigMapInAllMapRect,
         out double clickX,
-        out double clickY)
+        out double clickY,
+        bool marker = false)
     {
         bigMapInAllMapRect = default;
         clickX = 0;
@@ -1307,6 +1309,9 @@ public class TpTask
             }
 
             (clickX, clickY) = ConvertToGameRegionPosition(mapName, bigMapInAllMapRect, x, y);
+            if (marker)
+                return MarkerPlacement.CanSearch(new Point((int)Math.Round(clickX), (int)Math.Round(clickY)),
+                    _captureRect.Width, _captureRect.Height);
             if (!IsGameRegionPointInClickableArea(clickX, clickY, requiredVisibleRadius))
             {
                 return false;
@@ -1491,6 +1496,10 @@ public class TpTask
         await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0);
     }
 
+    // 标记导航需要整圈搜索区域安全，拖图后不能按普通传送的可见范围提前结束。
+    internal Task MoveMapToMarker(double x, double y, string mapName, double finalZoomLevel) =>
+        MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0, marker: true);
+
     /// <summary>
     /// 点击大地图上的指定坐标。
     /// </summary>
@@ -1532,7 +1541,8 @@ public class TpTask
         string mapName,
         double finalZoomLevel,
         bool allowZoom,
-        double requiredVisibleRadius)
+        double requiredVisibleRadius,
+        bool marker = false)
     {
         // 参数初始化
         double minZoomLevel = ClampTeleportZoomLevel(finalZoomLevel);
@@ -1559,7 +1569,7 @@ public class TpTask
         // 开始移动并放大地图
         for (var iteration = 0; iteration < _tpConfig.MaxIterations; iteration++)
         {
-            var targetClickable = TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out var targetBigMapRect, out _, out _);
+            var targetClickable = TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out var targetBigMapRect, out _, out _, marker);
             if (targetClickable)
             {
                 if (allowZoom && _tpConfig.MapZoomEnabled && currentZoomLevel > minZoomLevel + _tpConfig.PrecisionThreshold)
@@ -1572,7 +1582,7 @@ public class TpTask
                         exceptionTimes = 0;
                     }
 
-                    if (!TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out _, out _, out _))
+                    if (!TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out _, out _, out _, marker))
                     {
                         continue;
                     }
@@ -1600,7 +1610,7 @@ public class TpTask
             // 非常接近目标点，不再进一步调整
             if (moveState.MouseDistance < _tpConfig.Tolerance)
             {
-                if (requiredVisibleRadius <= 0 ||
+                if (!marker && requiredVisibleRadius <= 0 ||
                     !TryGetMoveStateForTargetScreenPosition(
                         mapName,
                         targetBigMapRect,
@@ -1834,7 +1844,7 @@ public class TpTask
         return Math.Max(displayTpPointZoomLevel, currentZoomLevel - MapPositionRecognitionRecoveryZoomStep);
     }
 
-    private static double GetDisplayTpPointZoomLevel(string mapName)
+    internal static double GetDisplayTpPointZoomLevel(string mapName)
     {
         return string.Equals(mapName, MapTypes.MoonCanon.ToString(), StringComparison.Ordinal)
             ? MoonCanonDisplayTpPointZoomLevel
@@ -1885,16 +1895,21 @@ public class TpTask
     /// </remarks>
     /// <param name="zoomLevel">当前缩放等级：1.0-6.0，浮点数。</param>
     /// <param name="targetZoomLevel">目标缩放等级：1.0-6.0，浮点数。</param>
-    public async Task AdjustMapZoomLevel(double zoomLevel, double targetZoomLevel)
+    public Task AdjustMapZoomLevel(double zoomLevel, double targetZoomLevel) =>
+        AdjustMapZoomLevelWithResult(zoomLevel, targetZoomLevel);
+
+    // 保留公开接口。标记导航仅在确实操作了滚轮或滑块后等待地图稳定。
+    internal async Task<bool> AdjustMapZoomLevelWithResult(double zoomLevel, double targetZoomLevel)
     {
         targetZoomLevel = ClampBigMapZoomLevel(targetZoomLevel);
         zoomLevel = IsFinite(zoomLevel) ? ClampBigMapZoomLevel(zoomLevel) : GetCurrentBigMapZoomLevel();
         var currentZoomLevel = zoomLevel;
         if (IsZoomCloseEnough(currentZoomLevel, targetZoomLevel))
         {
-            return;
+            return false;
         }
 
+        bool scrolled = false;
         var noProgressTimes = 0;
         while (!IsZoomCloseEnough(currentZoomLevel, targetZoomLevel))
         {
@@ -1910,6 +1925,7 @@ public class TpTask
             var wheelNotches = MapZoomWheelSignForZoomLevelIncrease * desiredZoomDirection * notchCount;
             var beforeZoomLevel = currentZoomLevel;
             currentZoomLevel = await ScrollMapZoomAndMeasure(wheelNotches);
+            scrolled = true;
             var actualDelta = currentZoomLevel - beforeZoomLevel;
             UpdateMapZoomWheelCalibration(wheelNotches, actualDelta);
 
@@ -1927,6 +1943,7 @@ public class TpTask
                 noProgressTimes = 0;
             }
         }
+        return scrolled;
     }
 
     private async Task<double> ScrollMapZoomAndMeasure(int wheelNotches)
@@ -2460,6 +2477,42 @@ public class TpTask
 
         return MapManager.GetMap(mapName, _mapMatchingMethod)
             .ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(x, y))!.Value;
+    }
+
+    // 标记操作只使用调用方提供的这一帧，禁止在定位与识别图标之间重新截图。
+    internal bool TryGetBigMapView(ImageRegion frame, string mapName, out Rect worldRect, out double zoom)
+    {
+        ct.ThrowIfCancellationRequested();
+        worldRect = default;
+        zoom = GetBigMapZoomLevel(frame);
+        var located = zoom is >= .95 and <= 6.05 && TryGetBigMapRect(frame, mapName, out worldRect);
+        // 原范围识别会把异常转换成失败，取消不能被视为需要换档重试。
+        ct.ThrowIfCancellationRequested();
+        return located;
+    }
+
+    // 批量删除不可撤回。复用传送点击前的独立图标配对，拒绝仅靠背景匹配放行。
+    internal (MapProjectionTransform Transform, double Residual)? CalibrateMarkerLocation(
+        ImageRegion frame, string mapName, Rect worldRect, Point target)
+    {
+        ct.ThrowIfCancellationRequested();
+        var expected = GetVisibleExpectedMapIcons(mapName, worldRect);
+        var observed = GetVisibleMapIcons(frame, target.X, target.Y, expected);
+        var alignment = EstimateAbsoluteMapIconAlignment(expected, observed);
+        var (x, y) = alignment.Transform.Apply(target.X, target.Y);
+        if (!IsMarkerLocationVerified(alignment.Pairs.Count, alignment.MeanError,
+                GetDistance(x, y, target.X, target.Y), _zoomOutMax1080PRatio)) return null;
+
+        // 保留完整变换，最差配对残差用于判定牛头点击是否仍满足角色净距。
+        return (alignment.Transform, alignment.Pairs.Max(pair => pair.Error));
+    }
+
+    // 至少两个配对且整体误差、实际点击位置修正均足够小，才允许清理。
+    internal static bool IsMarkerLocationVerified(int pairs, double meanError, double correction, double scale)
+    {
+        var limit = 3 * scale;
+        return pairs >= 2 && double.IsFinite(limit) && limit > 0 &&
+               meanError >= 0 && meanError <= limit && correction >= 0 && correction <= limit;
     }
 
     private bool TryGetBigMapRect(
