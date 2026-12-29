@@ -649,46 +649,28 @@ public sealed class MojangMatch
     }
 
     /// <summary>
-    /// 二次确认：仅对指定物品模板做复检，不重新判定颜色、不遍历全量模板。
+    /// 二次确认：对已有确认帧使用和首帧相同的识别规则，并核实胜出的交互名与颜色。
     /// </summary>
     /// <param name="srcMat">重新截图的捕获区域源图（BGR）</param>
     /// <param name="fKeyRegion">重新检测到的 F 键区域</param>
     /// <param name="scale">分辨率缩放系数</param>
     /// <param name="name">第一次匹配到的模板名（交互名）</param>
     /// <param name="colorIndex">第一次判定的颜色索引</param>
-    /// <returns>匹配度是否达标</returns>
+    /// <returns>确认帧是否仍然选中同一物品</returns>
     public bool ConfirmMatch(Mat srcMat, Region fKeyRegion, double scale, string name, int colorIndex)
+        => ConfirmRow(srcMat, fKeyRegion, scale, name, colorIndex).HasValue;
+
+    internal MojangMatchResult? ConfirmRow(Mat srcMat, Region fKeyRegion, double scale, string name, int colorIndex)
     {
-        var rect = GetTextRegion(fKeyRegion, scale);
-
-        if (rect.X < 0 || rect.Y < 0 || rect.X + rect.Width > srcMat.Width || rect.Y + rect.Height > srcMat.Height)
-        {
-            return false;
-        }
-
-        if (!_templatesByName.TryGetValue(name, out var template))
-        {
-            return false;
-        }
-
-        using var roiMat = new Mat(srcMat, rect);
-        using var converted = roiMat.Channels() == 4 ? roiMat.CvtColor(ColorConversionCodes.BGRA2BGR) : null;
-        var bgrMat = converted ?? roiMat;
-        using var buffers = MatchBuffers.Rent(rect.Width, rect.Height);
-        var gray = ToGrayByColor(bgrMat, colorIndex, buffers?.Gray);
-        var (sumI, sumI2) = BuildIntegral(gray, rect.Width, rect.Height, buffers);
-
-        // 种子模式二次确认：与首次识别一致，检测「后按偏移扫描
-        if (IsSeedMarker(gray, sumI, sumI2, bgrMat.Width, bgrMat.Height))
-        {
-            var st = GetSeedTemplate(template);
-            var (score, _, _) = NccSeed(gray, sumI, sumI2, bgrMat.Width, bgrMat.Height, st);
-            return score >= MinScore;
-        }
-
-        var (normalScore, _, _) = NccMax(gray, sumI, sumI2, bgrMat.Width, bgrMat.Height, template);
-        return normalScore >= MinScore;
+        // 只检查首帧同名模板会漏掉同名异色的另一张模板，也可能放过分数达标但已经换行的相似物品。
+        var current = Match(srcMat, fKeyRegion, scale, cacheUnknownRoi: false);
+        return SameTarget(current, name, colorIndex, MinScore) ? current : null;
     }
+
+    // 复检独立保留正向达标条件。NaN 和任意分数比较时，小于和大于等于都会返回 false。
+    internal static bool SameTarget(MojangMatchResult? current, string name, int colorIndex, double threshold)
+        => threshold is > 0 and <= 1 && current is { } row && row.Score >= threshold
+            && row.Name == name && row.ColorIndex == colorIndex;
 
     /// <summary>
     /// 使用指定颜色做灰度化（不重新判定颜色）。

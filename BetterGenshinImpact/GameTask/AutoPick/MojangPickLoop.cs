@@ -467,8 +467,9 @@ public sealed class MojangPickLoop
 
         var repeatFInterval = config.RepeatFInterval;
         var confirmInterval = config.ConfirmInterval;
+        (MojangPickBatch? Plan, bool HasScroll) prepared;
 
-        // 二次识别：由 ConfirmInterval 配置决定，与连点 F 无关
+        // 二次识别由 ConfirmInterval 决定。一旦启用，整批只按确认帧中的新 F 坐标和物品列表规划。
         if (confirmInterval > 0)
         {
             if (!WaitWhileCurrent(confirmInterval)) return;
@@ -487,43 +488,28 @@ public sealed class MojangPickLoop
             }
 
             if (!CanContinue()) return;
-            if (!MojangMatch.Instance.ConfirmMatch(newCapture.SrcMat, newFound, scale, r.Name, r.ColorIndex))
+            var current = MojangMatch.Instance.ConfirmRow(newCapture.SrcMat, newFound, scale, r.Name, r.ColorIndex);
+            if (MojangPickLearning.NowMs - confirmationAt > 180 || !CanContinue()) return;
+            if (current is not { } confirmed || confirmed.ItemName != r.ItemName)
             {
                 _skipConfirm = true;
                 return;
             }
-        }
 
-        if (!CanContinue()) return;
-        if (!ShouldInteract(r.Name))
+            prepared = PrepareBatch(confirmedContent, newFound, scale, confirmationAt, confirmed, previous);
+        }
+        else
         {
-            // 不可交互（黑名单命中或测试模式）：不拾取，转滚轮分支继续找下一个
-            if (previous is { } batch)
-                _learning.ObserveBatch(batch, now, foundRectArea.Y, null, r);
-            LogBlocked(r);
-            HandleScroll(content, foundRectArea, scale, r);
-            return;
+            if (!CanContinue()) return;
+            prepared = PrepareBatch(content, foundRectArea, scale, now, r, previous);
         }
 
-        // 同一帧先扫描到第一条未知或拒绝项。连点为 0 时只按当前行，不向下预扫。
-        int scanCount = repeatFInterval > 0
-            ? Math.Min(MaxScanCount, (ListBottomMinusItem - foundRectArea.Y) / ItemStepY)
-            : 0;
-        var plan = MojangPickBatch.Plan(r, foundRectArea.Y, scanCount, ReadRow, ShouldInteract);
-
-        MojangMatchResult? ReadRow(int k)
-        {
-            using var region = new Region(foundRectArea.X, foundRectArea.Y + ItemStepY * k, foundRectArea.Width, foundRectArea.Height);
-            return MojangMatch.Instance.Match(content.CaptureRectArea.SrcMat, region, scale);
-        }
-
-        if (!CanContinue()) return;
-        if (previous is { } sent)
-            _learning.ObserveBatch(sent, now, foundRectArea.Y, plan, null);
+        // 此时确认帧已释放，批内不再抓图或识别。
+        if (prepared.Plan is not { } plan) return;
 
         // 本批从首键到末键共用同一间隔。交互后等待只在末键后执行一次。
         var delays = _learning.Active
-            ? _learning.SelectDelays(plan, plan.Rows.Count == 1 && HasScrollIcon(content.CaptureRectArea))
+            ? _learning.SelectDelays(plan, prepared.HasScroll)
             : new MojangPickLearning.KeyDelays(config.InteractionDelay, repeatFInterval);
         repeatFInterval = delays.Repeat;
         int afterDelay = delays.After;
@@ -546,6 +532,37 @@ public sealed class MojangPickLoop
         }
 
         if (_learning.Active) _learning.Completed(plan, lastReturn, longestGap, delays, trialWait);
+    }
+
+    private (MojangPickBatch? Plan, bool HasScroll) PrepareBatch(CaptureContent content, Region foundRectArea, double scale,
+        long now, MojangMatchResult r, MojangPickLearning.CompletedBatch? previous)
+    {
+        if (!ShouldInteract(r.Name))
+        {
+            // 不可交互（黑名单命中或测试模式）：不拾取，转滚轮分支继续找下一个
+            if (previous is { } batch)
+                _learning.ObserveBatch(batch, now, foundRectArea.Y, null, r);
+            LogBlocked(r);
+            HandleScroll(content, foundRectArea, scale, r);
+            return default;
+        }
+
+        // 同一帧先扫描到第一条未知或拒绝项。连点为 0 时只按当前行，不向下预扫。
+        int scanCount = _scope.Repeat > 0
+            ? Math.Min(MaxScanCount, (ListBottomMinusItem - foundRectArea.Y) / ItemStepY)
+            : 0;
+        var plan = MojangPickBatch.Plan(r, foundRectArea.Y, scanCount, ReadRow, ShouldInteract);
+
+        MojangMatchResult? ReadRow(int k)
+        {
+            using var region = new Region(foundRectArea.X, foundRectArea.Y + ItemStepY * k, foundRectArea.Width, foundRectArea.Height);
+            return MojangMatch.Instance.Match(content.CaptureRectArea.SrcMat, region, scale);
+        }
+
+        if (!CanContinue() || (_scope.Confirm > 0 && MojangPickLearning.NowMs - now > 180)) return default;
+        if (previous is { } sent)
+            _learning.ObserveBatch(sent, now, foundRectArea.Y, plan, null);
+        return (plan, _learning.Active && plan.Rows.Count == 1 && HasScrollIcon(content.CaptureRectArea));
     }
 
     private void EndPrompt(long now)
