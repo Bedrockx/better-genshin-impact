@@ -203,10 +203,46 @@ public class KazuhaPickupTests
     {
         Assert.Equal(Decision.Wait, Decide(Frame(70, Signal.Lit), Frame(150), Frame(230), Frame(360), Frame(499)));
         Assert.Equal(Decision.VerifyReady, Decide(Frame(70, Signal.Lit), Frame(150), Frame(230), Frame(360), Frame(500)));
-        foreach (var invalid in new[] { Signal.Lit, Signal.Unknown, Signal.Conflict })
+        foreach (var invalid in new[] { Signal.Lit, Signal.Conflict })
             Assert.Equal(Decision.Stop, Decide(Frame(70), Frame(150), Frame(220, invalid), Frame(300), Frame(400), Frame(520)));
-        Assert.Equal(Decision.Stop, Decide(Frame(70), Frame(150), Frame(240), Frame(480), Frame(550)));
-        Assert.Equal(Decision.Stop, Decide(Frame(70, id: 1), Frame(225, id: 1), Frame(372, id: 1), Frame(506, id: 1)));
+        Assert.Equal(Decision.Stop, Decide(Frame(70, id: 1), Frame(225, id: 1), Frame(372, id: 1),
+            Frame(506, id: 1), Frame(620, id: 1), Frame(716, id: 1)));
+    }
+
+    [Fact]
+    public void UnknownFrameRequiresThreeNewReadyFrames()
+    {
+        var gate = new After(0);
+        foreach (var sample in new[] { Frame(70), Frame(150), Frame(240), Frame(330, Signal.Unknown), Frame(430), Frame(520) })
+            Assert.Equal(Decision.Wait, gate.Feed(sample));
+        Assert.Equal(Decision.VerifyReady, gate.Feed(Frame(610)));
+        Assert.Equal(Decision.Stop, gate.Feed(Frame(695)));
+    }
+
+    [Fact]
+    public void LongGapStartsANewSequenceAtTheCurrentFrame()
+    {
+        Assert.Equal(Decision.VerifyReady, Decide(Frame(80), Frame(290), Frame(500)));
+        Assert.Equal(Decision.Wait, Decide(Frame(70), Frame(150), Frame(240), Frame(480), Frame(550)));
+        Assert.Equal(Decision.VerifyReady, Decide(Frame(70), Frame(150), Frame(240), Frame(480), Frame(550), Frame(640)));
+        Assert.Equal(Decision.VerifyReady, Decide(Frame(247), Frame(338), Frame(450), Frame(544)));
+    }
+
+    [Fact]
+    public void LateObservationCanConfirmSuccessWithoutRetrying()
+    {
+        foreach (var success in new[] { Signal.Cooldown, Signal.Air })
+            Assert.Equal(Decision.Plunge, Decide(Frame(100), Frame(240), Frame(390), Frame(510, Signal.Unknown),
+                Frame(610, success)));
+    }
+
+    [Fact]
+    public void VerificationMustFinishWithinTheReleaseWindow()
+    {
+        Assert.Equal(Decision.Wait, Decide(Frame(410, Signal.Unknown), Frame(510), Frame(605)));
+        Assert.Equal(Decision.VerifyReady, Decide(Frame(410, Signal.Unknown), Frame(510), Frame(605), Frame(716)));
+        Assert.Equal(Decision.Stop, Decide(Frame(410, Signal.Unknown), Frame(510), Frame(605), Frame(717)));
+        Assert.Equal(Decision.Stop, Decide(Frame(510, Signal.Unknown), Frame(605), Frame(716)));
     }
 
     [Fact]

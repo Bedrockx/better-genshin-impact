@@ -225,14 +225,17 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
 
     private async Task<Decision?> AfterReleaseAsync()
     {
+        const int maxSamples = 10;
         var gate = new After(_released);
         await Task.Delay(50, ct);
-        for (var i = 0; i < 10 && Now - _released <= 720_000; i++)
+        for (var i = 0; i < maxSamples && Now - _released < After.WindowUs; i++)
         {
             if (!Allowed() || Inspect() is not { } s || !Allowed()) return null;
             var answer = gate.Feed(s);
             if (answer != Decision.Wait) return answer;
-            await Task.Delay(75, ct);
+            var left = After.WindowUs - (Now - _released);
+            if (left <= 0 || i + 1 == maxSamples) break;
+            await Task.Delay((int)Math.Min(75, (left + 999) / 1000), ct);
         }
         return Decision.Stop;
     }

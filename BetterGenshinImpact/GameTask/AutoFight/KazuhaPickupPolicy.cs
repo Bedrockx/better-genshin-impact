@@ -81,6 +81,7 @@ internal static class KazuhaPickupPolicy
     // 使用截图调用的单调时刻，单位微秒。判定截止点还要计入图像返回及识别耗时。
     internal sealed class After
     {
+        internal const long WindowUs = 720_000;
         private readonly long _released;
         private long _last;
         internal After(long released) => _last = _released = released;
@@ -93,7 +94,7 @@ internal static class KazuhaPickupPolicy
             if (_done) return Decision.Stop;
             var age = s.Taken - _released;
             var gap = s.Taken - _last;
-            if (age < 40_000 || gap <= 0 || s.Returned < s.Taken || s.Returned - _released > 720_000 ||
+            if (age < 40_000 || gap <= 0 || s.Returned < s.Taken || s.Returned - _released > WindowUs ||
                 s.Returned - s.Taken > 180_000)
             {
                 _done = true;
@@ -104,16 +105,18 @@ internal static class KazuhaPickupPolicy
                 _done = true;
                 return Decision.Plunge;
             }
-            if (gap > 210_000 || s.Signal == Signal.Conflict || s.Signal == Signal.Unknown ||
-                (s.Signal == Signal.Lit && age >= 210_000))
+            if (s.Signal == Signal.Conflict || (s.Signal == Signal.Lit && age >= 210_000))
                 _blocked = true;
-            if (s.Signal != Signal.Ready) _ready = 0;
-            else if (gap >= 45_000 && s.Fingerprint != _fingerprint) _ready++;
+
+            // 短暂未识别或采样中断只打断连续计数，后续就绪画面可以重新累计。
+            if (gap > 210_000 || s.Signal != Signal.Ready) _ready = 0;
+            if (s.Signal == Signal.Ready && gap >= 45_000 && s.Fingerprint != _fingerprint) _ready++;
             _fingerprint = s.Fingerprint;
             _last = s.Taken;
             if (age < 500_000) return Decision.Wait;
+            if (!_blocked && _ready < 3 && s.Returned - _released < WindowUs) return Decision.Wait;
             _done = true;
-            return !_blocked && _ready >= 3 && s.Signal == Signal.Ready ? Decision.VerifyReady : Decision.Stop;
+            return !_blocked && _ready >= 3 ? Decision.VerifyReady : Decision.Stop;
         }
     }
 
