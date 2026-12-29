@@ -40,6 +40,8 @@ public partial class PathExecutor
         public int MavikaSlopeCount;
         public bool MavikaSawRestricted;
         public bool XianyunJumpedThisSegment;
+        // 本次跑图截图前的暂停状态版本，跨暂停后丢弃旧帧。
+        public int FrameSuspendVersion;
         public int ClimbLogo;
         public int RotationStableCount;
         public bool FlyingState;
@@ -772,15 +774,33 @@ public partial class PathExecutor
                 if (distance > jumpDistance
                     && (waypoint?.MoveMode == MoveModeEnum.Run.Code || waypoint?.MoveMode == MoveModeEnum.Dash.Code))
                 {
-                    await SwitchToHurryAvatarAsync(screen2, avatar, distance, num, ct);
+                    var runtime = TaskContext.Instance().Runtime;
+                    bool CanContinueJump()
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (runtime == null || !ReferenceEquals(runtime, TaskContext.Instance().Runtime)
+                            || !ReferenceEquals(runtime.Input, InputHub.Backend) || !runtime.Window.IsAlive)
+                            throw new NormalEndException("游戏运行环境已停止或切换");
 
-                    // 只在当前帧确认闲云出场且队伍未虚化时，按夜兰的冷却和充能点规则判断。
-                    if (!avatar.IsActive(screen2) || IsPartyAvailable(screen2, avatar) != true)
+                        return state.FrameSuspendVersion == RunnerContext.Instance.SuspendVersion
+                            && !RunnerContext.Instance.IsSuspend && !runtime.Window.IsMinimized
+                            && (!runtime.Window.RequiresForeground || runtime.Window.IsForeground);
+                    }
+
+                    if (!CanContinueJump()) return true;
+
+                    // 切人后等下一帧重新判断，不能用切换前的画面决定冲刺和起跳。
+                    if (!avatar.IsActive(screen2))
+                    {
+                        await SwitchToHurryAvatarAsync(screen2, avatar, distance, num, ct);
+                        return true;
+                    }
+
+                    if (IsPartyAvailable(screen2, avatar) != true)
                         return false;
 
-                    ct.ThrowIfCancellationRequested();
                     var skillReady = ReadEskillCd(screen2) <= 0 || secondESkillAvailable(screen2);
-                    ct.ThrowIfCancellationRequested();
+                    if (!CanContinueJump()) return true;
                     if (!skillReady)
                     {
                         // 冷却中且没有可用充能，下一次起跳重新按赶路距离判断。
@@ -790,7 +810,8 @@ public partial class PathExecutor
 
                     InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
                     await Delay(150, ct);
-                    ct.ThrowIfCancellationRequested();
+                    if (!CanContinueJump()) return true;
+
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                     state.XianyunJumpedThisSegment = true;
                     _xianyunJump = (avatar, Environment.TickCount64, null);
