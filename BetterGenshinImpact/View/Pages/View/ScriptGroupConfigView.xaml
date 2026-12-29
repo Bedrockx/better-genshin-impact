@@ -2003,6 +2003,25 @@
                                                 Text="{Binding PathingConfig.AutoFightConfig.PickDropsAfterFightSeconds}" />
                                 </Grid>
 
+                                <!-- 地图追踪段尾战斗 -->
+                                <Grid Margin="16,8,16,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <ui:TextBlock FontTypography="Body"
+                                                      Text="{i18n:T 地图追踪战后等待摩拉}"
+                                                      TextWrapping="Wrap" />
+                                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                      Text="{i18n:T 仅当路线末尾或传送前的最后一个节点是战斗时生效。末次角色经验出现后若未见新摩拉，最多观察 5 秒，拾取和原有等待结束后最多再等 2 秒。}"
+                                                      TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ui:ToggleSwitch Grid.Column="1"
+                                                     Margin="0,0,36,0"
+                                                     IsChecked="{Binding PathingConfig.AutoFightConfig.WaitForMoraEnabled, Mode=TwoWay}" />
+                                </Grid>
+
                                 <!-- 聚集材料动作 -->
                                 <Grid Margin="16,8,16,4">
                                     <Grid.ColumnDefinitions>

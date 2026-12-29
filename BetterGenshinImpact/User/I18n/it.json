@@ -751,6 +751,8 @@
   "执行序号": "Indice di esecuzione",
   "执行脚本": "Esegui script",
   "扩展方式": "Modalità di estensione",
+  "地图追踪战后等待摩拉": "Attendi i Mora dopo il combattimento sul percorso",
+  "仅当路线末尾或传送前的最后一个节点是战斗时生效。末次角色经验出现后若未见新摩拉，最多观察 5 秒，拾取和原有等待结束后最多再等 2 秒。": "Si applica solo se il combattimento è l’ultimo punto del percorso o precede un teletrasporto. Attende nuovi Mora per un massimo di 5 secondi dopo l’ultima notifica di ESP personaggio. Dopo la raccolta e la pausa normale, attende al massimo altri 2 secondi.",
   "扫描掉落物光柱": "Scansiona i fasci di luce dei drop",
   "扫描掉落物光柱最大时长": "Durata massima scansione coni di luce dei drop",
   "扫码登录后自动获取，无需手动填写": "Ottenuto automaticamente dopo il login tramite QR; non serve inserirlo a mano",

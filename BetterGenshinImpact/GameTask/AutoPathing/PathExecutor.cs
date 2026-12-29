@@ -239,7 +239,7 @@ public partial class PathExecutor
                                 AutoFightTask.FightWaypoint = waypoint.Action == ActionEnum.Fight.Code ? waypoint : null;
 
                                 // 执行 action
-                                await AfterMoveToTarget(waypoint);
+                                await AfterMoveToTarget(waypoint, ReferenceEquals(waypoint, waypoints[^1]));
                             }
                         }
                     }
@@ -1150,7 +1150,7 @@ public partial class PathExecutor
         }
     }
 
-    private async Task AfterMoveToTarget(WaypointForTrack waypoint)
+    private async Task AfterMoveToTarget(WaypointForTrack waypoint, bool segmentEnd)
     {
         if (waypoint.Action == ActionEnum.NahidaCollect.Code
             || waypoint.Action == ActionEnum.PickAround.Code
@@ -1170,6 +1170,8 @@ public partial class PathExecutor
             || waypoint.Action == ActionEnum.PickUpCollect.Code)
         {
             var handler = ActionFactory.GetAfterHandler(waypoint.Action);
+            using var mora = MoraWaitMonitor.ShouldObserve(waypoint.Action, segmentEnd, PartyConfig,
+                TaskContext.Instance().Config.AutoFightConfig) ? MoraWaitMonitor.Start() : null;
             //,PartyConfig
             await handler.RunAsync(ct, waypoint, PartyConfig);
             //统计结束战斗的次数
@@ -1178,6 +1180,7 @@ public partial class PathExecutor
                 SuccessFight++;
             }
             await Delay(1000, ct);
+            if (mora != null) await mora.WaitAsync(ct);
         }
     }
 

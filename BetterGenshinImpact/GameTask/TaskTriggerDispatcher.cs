@@ -111,6 +111,10 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public event EventHandler? UiTaskStopTickEvent;
 
+        // 同步借用本次截图，仅在回调内有效。暂停自动拾取期间仍可观察战斗画面。
+        // 最后一个参数表示是否已判定界面，区分未检测和检测后的 Unknown。
+        internal event Action<GameRuntime, CaptureContent, long, bool>? FrameCaptured;
+
         private GameUiCategory PrevGameUiCategory = GameUiCategory.Unknown; // 上一个UI类别
         private DateTime PrevGameUiChangeTime = DateTime.Now; // 上一次UI变化时间
         
@@ -440,6 +444,8 @@ namespace BetterGenshinImpact.GameTask
                     tickMetrics.Begin();
                 }
                 // 捕获游戏画面
+                var observer = active || !window.RequiresForeground ? FrameCaptured : null;
+                var capturedAt = observer == null ? 0 : Environment.TickCount64;
                 var captureFrame = gameCapture.Capture();
                 var bitmap = captureFrame?.Frame;
                 tickMetrics.EndCapture();
@@ -466,6 +472,7 @@ namespace BetterGenshinImpact.GameTask
 
                 if (!hasEnabledTriggers)
                 {
+                    observer?.Invoke(runtime, content, capturedAt, false);
                     return;
                 }
 
@@ -490,6 +497,7 @@ namespace BetterGenshinImpact.GameTask
                 {
                     // 判断当前UI
                     content.CurrentGameUiCategory = Bv.WhichGameUiForTriggers(content.CaptureRectArea);
+                    observer?.Invoke(runtime, content, capturedAt, true);
                     
                     if (content.CurrentGameUiCategory != PrevGameUiCategory)
                     {

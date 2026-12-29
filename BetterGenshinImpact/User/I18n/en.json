@@ -751,6 +751,8 @@
   "执行序号": "Cycle Day",
   "执行脚本": "Run Script",
   "扩展方式": "Expansion Mode",
+  "地图追踪战后等待摩拉": "Wait for Mora after combat on routes",
+  "仅当路线末尾或传送前的最后一个节点是战斗时生效。末次角色经验出现后若未见新摩拉，最多观察 5 秒，拾取和原有等待结束后最多再等 2 秒。": "Only applies when combat is the last waypoint on a route or before teleporting. Watch for new Mora for up to 5 seconds after the last Character EXP notification. Wait at most 2 extra seconds after pickup and the normal delay.",
   "扫描掉落物光柱": "Scan Drop Beams",
   "扫描掉落物光柱最大时长": "Max Drop Beam Scan Duration",
   "扫码登录后自动获取，无需手动填写": "Filled automatically after QR login. No need to enter it manually",

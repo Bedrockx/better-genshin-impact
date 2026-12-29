@@ -621,18 +621,41 @@ public class Avatar
         return ReadSkillCdFromScreenshot(region).Cd ?? 0;
     }
 
+    // 战后短时间连续观察普通或腾空布局，只读取模型结果，不写入冷却或界面状态。
+    internal static (string Name, float Score) PeekKazuhaSkill(ImageRegion image, int offsetX)
+    {
+        var rect = AutoFightAssets.Get(image).ERectForClassify;
+        rect.X += offsetX;
+        using var crop = image.DeriveCrop(rect);
+        if (!Monitor.TryEnter(ESkillClassifierLock, 20)) return ("", 0);
+        try
+        {
+            var top = ESkillClassifierLazy.Value.Predictor.Classify(crop.CacheImage).GetTopClass();
+            return (top.Name.Name.Replace('_', ' '), (float)top.Confidence);
+        }
+        finally { Monitor.Exit(ESkillClassifierLock); }
+    }
+
+    // 由万叶拾取控制器提供本次单帧。使用时间在按下时记入，手动 CD 仍用于调度。
+    internal bool AfterKazuhaPickup(ImageRegion region)
+    {
+        // 就绪图标通常没有冷却数字，只有分类明确为本角色原始 E 就绪时才重试。
+        return ReadSkillCdFromScreenshot(region, holdPickup: true).State == SkillCdState.Ready;
+    }
+
     /// <summary>
-    /// 从截图中判定 E 技能状态并读取剩余 CD：<see cref="EnableESkillClassify"/> 启用时
+    /// 从截图中判定 E 技能状态并读取剩余 CD：万叶长 E 拾取或 <see cref="EnableESkillClassify"/> 启用时
     /// 先用 <see cref="IsESkillReadyByClassify"/> 分类判定，
     /// 仅在明确判定 Cooldown 时才 OCR 读取具体剩余秒数；就绪返回 0；
     /// 未启用时 State 恒为 Unknown，仅 OCR 提取 CD 数值；
     /// 未知（置信度不足/角色不匹配）时不 OCR，避免在不确定截图归属时误读并污染记录。
     /// 注意 Cooldown 状态下 OCR 可能读不到数字（<see cref="Cd"/> 为 <c>null</c>），调用方须以 State 为准。
     /// </summary>
-    private (SkillCdState State, double? Cd) ReadSkillCdFromScreenshot(ImageRegion imageRegion, bool onlyCode01Ready = true)
+    private (SkillCdState State, double? Cd) ReadSkillCdFromScreenshot(ImageRegion imageRegion,
+        bool onlyCode01Ready = true, bool holdPickup = false)
     {
-        // 未启用分类识别（默认）：不做状态分类，State 恒为 Unknown，仅 OCR 提取 CD 数
-        if (!EnableESkillClassify)
+        // 普通战斗未启用分类识别时仍只用 OCR。
+        if (!EnableESkillClassify && !holdPickup)
         {
             var ocrCd = ReadSkillCdByOcr(imageRegion);
             if (ocrCd > 0)
@@ -658,7 +681,7 @@ public class Avatar
         // Unknown（置信度不足/角色不匹配）时截图归属存疑，不 OCR 避免误读污染记录
         if (State == SkillCdState.Cooldown)
         {
-            var cd = ReadSkillCdByOcr(imageRegion);
+            var cd = ReadSkillCdByOcr(imageRegion, holdPickup);
             if (cd > 0)
             {
                 ESkillCdTracker.Record(Name, cd.Value);
@@ -676,13 +699,13 @@ public class Avatar
     /// 77x77
     /// </summary>
     /// <returns>识别到的剩余 CD 秒数；未读到数字时为 <c>null</c>（读到有效 CD 时会记入 <see cref="OcrSkillCd"/>）</returns>
-    private double? ReadSkillCdByOcr(ImageRegion imageRegion)
+    private double? ReadSkillCdByOcr(ImageRegion imageRegion, bool holdPickup = false)
     {
         using var eRa = imageRegion.DeriveCrop(AutoFightAssets.Get(imageRegion).ECooldownRect);
         using var eRaWhite = OpenCvCommonHelper.InRangeHsv(eRa.SrcMat, new Scalar(0, 0, 235), new Scalar(0, 25, 255));
         var text = OcrFactory.Paddle.OcrWithoutDetector(eRaWhite);
         var cd = StringUtils.TryParseDouble(text);
-        if (cd is > 0 && cd <= CombatAvatar.SkillCd)
+        if (cd is > 0 && cd <= (holdPickup ? CombatAvatar.SkillHoldCd : CombatAvatar.SkillCd))
         {
             OcrSkillCd = DateTime.UtcNow.AddSeconds(cd);
             return cd;
