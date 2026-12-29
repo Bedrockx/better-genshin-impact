@@ -67,6 +67,10 @@ public partial class AutoPickTrigger : ITaskTrigger
 
     private RecognitionObject _pickRo = null!;
 
+    private readonly MojangPickLoop _mojangPickLoop = new();
+    private int? _mojangListVersion;
+    private long _lastMojangRound;
+
     /// <summary>
     /// 脚本传入的外部配置，只在本次启用期间有效
     /// </summary>
@@ -76,6 +80,7 @@ public partial class AutoPickTrigger : ITaskTrigger
     /// 名单文件版本号。界面修改名单文件后递增，触发器下一次拾取时重读
     /// </summary>
     private static int _listVersion;
+    internal static int ListVersion => Volatile.Read(ref _listVersion);
 
     /// <summary>
     /// 当前名单对应的缓存键，键不变就不重读文件
@@ -100,6 +105,7 @@ public partial class AutoPickTrigger : ITaskTrigger
     public void OnDisabled()
     {
         _externalConfig = null;
+        _mojangPickLoop.ResetObservation();
     }
 
     /// <summary>
@@ -293,13 +299,58 @@ public partial class AutoPickTrigger : ITaskTrigger
 
     public void OnCapture(CaptureContent content)
     {
-        _autoPickAssets = AutoPickAssets.Get(content.CaptureRectArea, TaskContext.Instance().Config.AutoPickConfig.PickKey);
+        var dispatcher = TaskTriggerDispatcher.Instance();
+        var scope = dispatcher.PickFrame;
+        if (!scope.SameRequest)
+        {
+            _mojangPickLoop.ResetObservation();
+            return;
+        }
+        var config = scope.Config;
+        bool mojang = scope.Mojang;
+        _autoPickAssets = AutoPickAssets.Get(content.CaptureRectArea, config.PickKey);
         _pickRo = _autoPickAssets.PickRo;
 
         var speedTimer = new SpeedTimer();
-
         using var foundRectArea = content.CaptureRectArea.Find(_pickRo);
 
+        // 脚本明确要求的强制交互独立于两种自动拾取，不把它的结果记入学习。
+        if (_externalConfig is { ForceInteraction: true } && !foundRectArea.IsEmpty())
+        {
+            _mojangPickLoop.ResetObservation();
+            if (scope.SameRequest) PressPickKeyOrLog(content, "直接拾取", speedTimer);
+            return;
+        }
+
+        // 莫版独立处理无按键、未命中和异常，不能落入原版名单、滚动或 OCR 入口。
+        if (mojang)
+        {
+            try
+            {
+                if (dispatcher.TriggerRound != _lastMojangRound + 1)
+                {
+                    _mojangPickLoop.ResetObservation();
+                }
+                _lastMojangRound = dispatcher.TriggerRound;
+                if (_mojangListVersion != scope.ListVersion)
+                {
+                    _mojangPickLoop.InitFilter();
+                    _mojangListVersion = scope.ListVersion;
+                }
+
+                _mojangPickLoop.Tick(content, foundRectArea, _autoPickAssets, TaskContext.Instance().SystemInfo.AssetScale, scope, dispatcher.CaptureStartedAt);
+            }
+            catch (Exception e)
+            {
+                _mojangPickLoop.ResetObservation();
+                _logger.LogError(e, "莫版匹配异常");
+            }
+
+            return;
+        }
+
+        _mojangPickLoop.ResetObservation();
+        if (config.MojangMatchEnabled) return;
         if (foundRectArea.IsEmpty())
         {
             // 没有识别到F键，先判断是否有滚轮图标信息
@@ -315,15 +366,7 @@ public partial class AutoPickTrigger : ITaskTrigger
 
         speedTimer.Record($"识别到拾取键");
 
-        if (_externalConfig is { ForceInteraction: true })
-        {
-            LogPick(content, "直接拾取");
-            InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
-            return;
-        }
-
         var scale = TaskContext.Instance().SystemInfo.AssetScale;
-        var config = TaskContext.Instance().Config.AutoPickConfig;
         EnsureLists(config);
 
         // 存在 L 键位是千星奇遇，无需拾取
@@ -470,15 +513,13 @@ public partial class AutoPickTrigger : ITaskTrigger
             {
                 if (_whitelistModeFinalPickList.Contains(text))
                 {
-                    LogPick(content, text);
-                    InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                    PressPickKeyOrLog(content, text, speedTimer);
                 }
                 else if (_whitelistFuzzyMatcher.TryMatch(text, out var fuzzyRule)
                          && !_whitelistModeDoNotPickList.Contains(text))
                 {
                     // 精确未命中时才尝试模糊匹配；OCR 原文命中不拾取列表时以用户排除为准
-                    LogFuzzyPick(content, fuzzyRule, text);
-                    InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                    PressPickKeyOrLog(content, text, speedTimer, fuzzyRule);
                 }
 
                 return;
@@ -486,8 +527,7 @@ public partial class AutoPickTrigger : ITaskTrigger
 
             if (config.BlacklistModePickEnabled && _whiteList.Contains(text))
             {
-                LogPick(content, text);
-                InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                PressPickKeyOrLog(content, text, speedTimer);
                 return;
             }
 
@@ -514,11 +554,31 @@ public partial class AutoPickTrigger : ITaskTrigger
 
             speedTimer.Record("黑名单判断");
 
-            LogPick(content, text);
-            InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+            PressPickKeyOrLog(content, text, speedTimer);
         }
 
         speedTimer.DebugPrint();
+    }
+
+    private void PressPickKeyOrLog(CaptureContent content, string text, SpeedTimer speedTimer, AutoPickFuzzyRule? fuzzyRule = null)
+    {
+        var config = TaskContext.Instance().Config.AutoPickConfig;
+        if (config.MojangMatchEnabled && _externalConfig is not { ForceInteraction: true }) return;
+        if (config.TestModeEnabled)
+        {
+            _logger.LogInformation("测试自动拾取：{Text}，各环节耗时 {Summary}", fuzzyRule?.Text ?? text, speedTimer.ToSummary());
+            return;
+        }
+
+        if (fuzzyRule is null)
+        {
+            LogPick(content, text);
+        }
+        else
+        {
+            LogFuzzyPick(content, fuzzyRule, text);
+        }
+        InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
     }
 
     private bool DoNotPick(string text)

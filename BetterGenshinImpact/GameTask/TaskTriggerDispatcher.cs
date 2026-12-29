@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Mask;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Helpers;
@@ -185,6 +186,38 @@ namespace BetterGenshinImpact.GameTask
             return lease;
         }
 
+        // 截图开始前随触发器启用名单一起冻结，不能在识别旧画面时重新认领当前项目。
+        internal MojangPickScope PickFrame { get; private set; }
+
+        internal MojangPickScope ReadPickScope(GameRuntime? runtime, AutoPickConfig config)
+        {
+            lock (_leaseLock)
+            {
+                return ReadPickScopeLocked(runtime, config);
+            }
+        }
+
+        private MojangPickScope ReadPickScopeLocked(GameRuntime? runtime, AutoPickConfig config)
+        {
+            if (!_inTask)
+            {
+                return config.Enabled ? MojangPickScope.Create(runtime, config, this) : default;
+            }
+
+            var lease = _leases.FindLast(static item => item.TriggerType == typeof(AutoPickTrigger));
+            // 项目返回到下一项开始之间租约可能尚未撤销。不能丢掉组名单后以全局权限继续操作。
+            if (lease == null || !ReferenceEquals(lease.PickProject, MojangPickProject.Current)
+                || !ReferenceEquals(lease.PickCancellation, CancellationContext.Instance.Cts))
+            {
+                return default;
+            }
+            return MojangPickScope.Create(runtime, config, lease, lease.PickProject, lease.PickCancellation);
+        }
+
+        // 只在调度锁内读写。跳过的调度轮次和触发器之前的耗时不能算作连续拾取观测。
+        internal long TriggerRound { get; private set; }
+        internal long CaptureStartedAt { get; private set; }
+
         /// <summary>
         /// 清空启用名单，不销毁任何触发器实例
         /// </summary>
@@ -307,6 +340,7 @@ namespace BetterGenshinImpact.GameTask
                     // 正在执行时跳过
                     return;
                 }
+                TriggerRound++;
                 if (_inferencePauseCount > 0) return;
 
                 var runtime = _runtime;
@@ -317,7 +351,7 @@ namespace BetterGenshinImpact.GameTask
                 }
 
                 // 先同步触发器启停状态，再做最小化、前台等判断：游戏在后台时，停用也能及时收尾
-                var runnableTriggers = SyncTriggerStates();
+                var runnableTriggers = SyncTriggerStates(runtime, TaskContext.Instance().Config.AutoPickConfig);
 
                 var window = runtime.Window;
                 var gameCapture = runtime.Capture;
@@ -440,6 +474,7 @@ namespace BetterGenshinImpact.GameTask
                     tickMetrics.Begin();
                 }
                 // 捕获游戏画面
+                CaptureStartedAt = MojangPickLearning.NowMs;
                 var captureFrame = gameCapture.Capture();
                 var bitmap = captureFrame?.Frame;
                 tickMetrics.EndCapture();
@@ -542,7 +577,7 @@ namespace BetterGenshinImpact.GameTask
         /// <para>规则：任务中只看启用名单，同一个触发器取最后加入那一条的参数；不在任务中只看用户配置。</para>
         /// </summary>
         /// <returns>本帧可以调用 OnCapture 的触发器，按优先级排列。暂停计数大于 0 时为空</returns>
-        private List<ITaskTrigger> SyncTriggerStates()
+        internal List<ITaskTrigger> SyncTriggerStates(GameRuntime runtime, AutoPickConfig pickConfig)
         {
             bool inTask;
             TriggerLease[] leases;
@@ -551,6 +586,7 @@ namespace BetterGenshinImpact.GameTask
             {
                 inTask = _inTask;
                 leases = [.. _leases];
+                PickFrame = ReadPickScopeLocked(runtime, pickConfig);
                 retiredSlots = [.. _retiredSlots];
                 _retiredSlots.Clear();
             }
@@ -673,6 +709,9 @@ namespace BetterGenshinImpact.GameTask
             public Type TriggerType { get; } = triggerType;
 
             public object? Options { get; } = options;
+
+            public MojangPickProject? PickProject { get; } = triggerType == typeof(AutoPickTrigger) ? MojangPickProject.Current : null;
+            public CancellationTokenSource? PickCancellation { get; } = triggerType == typeof(AutoPickTrigger) ? CancellationContext.Instance.Cts : null;
 
             public void Dispose() => owner.RemoveLease(this);
         }

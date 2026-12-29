@@ -1,4 +1,12 @@
 {
+  "向下滚动一次的距离，最小为 20": "Distance per downward scroll. Minimum 20.",
+  "莫版拾取学习强度": "Mojang pickup learning rate",
+  "0 使用手动设置。1 至 5 档逐渐加快学习。一次识别后连续按键，按单按换行、批后列表和整轮回顶情况调整。短间隔经多次试用确认后才采用，保留手动值。": "0 uses manual settings. Levels 1–5 learn progressively faster. One scan plans each key sequence. Learning uses single-press row changes, the list after a sequence, and wraparound per prompt. Shorter delays require repeated confirmation. Manual values are preserved.",
+  "换行样本": "Row changes",
+  "连按批次样本": "Key sequence samples",
+  "及时回顶轮数": "Timely rounds",
+  "回顶失败轮数": "Failed rounds",
+  "清除学习数据": "Clear learning data",
   "(下方地图选择会影响路径录制所在的独立地图)": "(The map selected below determines the independent map used for path recording)",
   "(实验性功能) 战斗时按下方设置的间隔尝试靠近或旋转寻找敌人。": "(Experimental) During combat, periodically move closer or rotate to search for enemies using the interval below.",
   "(建议配合1秒左右“更快检测结束战斗”) 打开队伍界面检测战斗结束前，先检测敌人，判断是否需靠近敌或旋转寻找敌人。(Q前检查：释放Q技能前检测是否结束战斗。尝试面敌：开战寻敌，战斗尝试面向敌人)": "(Recommended with ~1s “Faster End-of-Combat Detection”) Before opening the party screen to check if combat has ended, detect enemies first and decide whether to move closer or rotate to find them. (Pre-Burst check: check if combat has ended before using Elemental Burst. Face enemy: search at combat start and try to face enemies during combat.)",

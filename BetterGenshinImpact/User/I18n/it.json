@@ -1,4 +1,12 @@
 {
+  "向下滚动一次的距离，最小为 20": "Distanza per ogni scorrimento verso il basso. Minimo 20.",
+  "莫版拾取学习强度": "Velocità di apprendimento della raccolta Mojang",
+  "0 使用手动设置。1 至 5 档逐渐加快学习。一次识别后连续按键，按单按换行、批后列表和整轮回顶情况调整。短间隔经多次试用确认后才采用，保留手动值。": "0 usa le impostazioni manuali. I livelli da 1 a 5 accelerano l’apprendimento. Una scansione pianifica la sequenza di tasti. Si valutano i cambi di riga, l’elenco dopo la sequenza e il ritorno in cima per ogni interazione. Gli intervalli più brevi richiedono più conferme. I valori manuali vengono conservati.",
+  "换行样本": "Cambi di riga",
+  "连按批次样本": "Serie osservate",
+  "及时回顶轮数": "Cicli tempestivi",
+  "回顶失败轮数": "Cicli non riusciti",
+  "清除学习数据": "Cancella dati di apprendimento",
   "(下方地图选择会影响路径录制所在的独立地图)": "(La selezione della mappa in basso influisce sulla mappa indipendente usata per la registrazione del percorso)",
   "(实验性功能) 战斗时按下方设置的间隔尝试靠近或旋转寻找敌人。": "(Sperimentale) Durante il combattimento, prova ad avvicinarti o a ruotare per trovare i nemici all'intervallo configurato di seguito.",
   "(建议配合1秒左右“更快检测结束战斗”) 打开队伍界面检测战斗结束前，先检测敌人，判断是否需靠近敌或旋转寻找敌人。(Q前检查：释放Q技能前检测是否结束战斗。尝试面敌：开战寻敌，战斗尝试面向敌人)": "(Consigliato insieme a \"Verifica più rapida della fine del combattimento\" impostata a circa 1s) Prima di aprire la schermata squadra per verificare la fine del combattimento, controlla prima i nemici per decidere se avvicinarsi o ruotare per cercarli. (Verifica pre-Q: controlla se il combattimento è finito prima di lanciare l'Abilità Q. Cerca di fronteggiare i nemici: individua i nemici all'inizio del combattimento e prova a rivolgerti verso di loro durante lo scontro.)",
