@@ -120,19 +120,19 @@ internal sealed class SwitchAreaRegionAssets
     public static SwitchAreaRegionAssets Get(string pluginDirectory, int captureWidth, int captureHeight)
         => Cache.Get((pluginDirectory, new CaptureSize(captureWidth, captureHeight)));
 
-    public Rect? MatchInAllCells(ImageRegion ra, string areaName)
-        => (MatchTemplate(ra, _byAreaName, areaName) ?? MatchTemplate(ra, _byAreaNameB, areaName))?.Rect;
+    public (Rect Rect, double Score)? MatchInAllCells(ImageRegion ra, string areaName)
+        => MatchTemplate(ra, _byAreaName, areaName) ?? MatchTemplate(ra, _byAreaNameB, areaName);
 
-    public (Rect Rect, bool IsSelected)? MatchInAllCellsWithSelection(ImageRegion ra, string areaName)
+    public (Rect Rect, bool IsSelected, double Score)? MatchInAllCellsWithSelection(ImageRegion ra, string areaName)
     {
         var primary = MatchTemplate(ra, _byAreaName, areaName);
         var secondary = MatchTemplate(ra, _byAreaNameB, areaName);
         if (secondary is { } selected && (primary is null || selected.Score > primary.Value.Score))
         {
-            return (selected.Rect, true);
+            return (selected.Rect, true, selected.Score);
         }
 
-        return primary is { } unselected ? (unselected.Rect, false) : null;
+        return primary is { } unselected ? (unselected.Rect, false, unselected.Score) : null;
     }
 
     private static (Rect Rect, double Score)? MatchTemplate(

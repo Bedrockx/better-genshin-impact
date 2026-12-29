@@ -2,15 +2,17 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using Rect = OpenCvSharp.Rect;
 
 namespace BetterGI.Plugin.GeminiTeleport;
 
 /// <summary>
-/// 完成时记录本次传送的初始定位来源和总耗时，分阶段明细遵循宿主 Debug 日志级别。
+/// 正式版只保留完成提示和按设置输出的耗时摘要，逐帧与学习明细限调试构建。
 /// </summary>
 internal sealed class TeleportProbeSession
 {
     private readonly bool _enabled;
+    private readonly bool _details;
     private readonly ILogger _logger;
     private readonly Stopwatch _totalSw = Stopwatch.StartNew();
     private readonly string _mapName;
@@ -22,6 +24,8 @@ internal sealed class TeleportProbeSession
     private long _locatedTicks;
     private string? _chosenStrategy;
     private double _chosenEstimatedMs;
+    private bool _plannedSecondary;
+    private (string? Id, int Reselects, bool FastFirstScan, double ReadyMs)? _option;
     private List<string>? _zoomMethods;
     private int _dragCount;
     private bool _hasSwitchArea;
@@ -29,9 +33,20 @@ internal sealed class TeleportProbeSession
     private int _targetClicks, _confirmPresses;
     private long _lastClickTicks, _firstPressTicks, _lastPressTicks;
 
-    public TeleportProbeSession(ILogger logger, string mapName, bool debugProbeMode)
+    // 正式版也会将 Debug 写入文件。构建时关闭明细，调用处用空条件访问跳过参数求值。
+    internal static ILogger? DetailLogger(ILogger logger)
+    {
+#if DEBUG
+        return logger.IsEnabled(LogLevel.Debug) ? logger : null;
+#else
+        return null;
+#endif
+    }
+
+    public TeleportProbeSession(ILogger logger, string mapName, bool debugProbeMode, bool includeDetails)
     {
         _enabled = debugProbeMode && logger.IsEnabled(LogLevel.Debug);
+        _details = _enabled && includeDetails;
         _logger = logger;
         _mapName = mapName;
     }
@@ -82,6 +97,7 @@ internal sealed class TeleportProbeSession
             return;
         }
 
+        _plannedSecondary = route.Chosen.UseSecondarySelect;
         _chosenStrategy = route.Chosen.Strategy.ToString();
         _chosenEstimatedMs = Math.Round(route.Chosen.EstimatedMs, 1);
     }
@@ -105,6 +121,62 @@ internal sealed class TeleportProbeSession
         }
     }
 
+    // 只记录原有检查结果，不为诊断多取一帧，也不把无效帧或识别异常记作白色按钮仍然可见。
+    internal DrawerCheck? BeginDrawerCheck() => _details ? new DrawerCheck(_logger) : null;
+
+    internal sealed class DrawerCheck(ILogger logger)
+    {
+        private readonly long _start = Stopwatch.GetTimestamp();
+        private long _down, _released;
+        private int _polls, _valid, _white, _empty, _errors;
+        private double? _lastWhiteScore;
+        private string _last = "none";
+
+        internal void MarkReleased(long down)
+        {
+            _down = down;
+            _released = Stopwatch.GetTimestamp();
+        }
+
+        // 一轮检查可能先取得有效帧，随后读地区时抛错。异常数与帧数允许交叠，单独统计轮次。
+        internal void BeginPoll() => _polls++;
+
+        internal void RecordFrame(bool valid, bool white, double? score)
+        {
+            if (!valid)
+            {
+                _empty++;
+                _last = "empty";
+                return;
+            }
+
+            _valid++;
+            _last = white ? "white" : "absent";
+            if (white)
+            {
+                _white++;
+                _lastWhiteScore = score;
+            }
+        }
+
+        internal void RecordError()
+        {
+            _errors++;
+            _last = "error";
+        }
+
+        internal void LogTimeout(string areaName, Rect hit, int width, int height, double? score)
+        {
+            logger.LogDebug(
+                "[GeminiDrawer] timeout area={Area} size={Width}x{Height} hit=({X},{Y},{W},{H}) source={Source} score={Score:0.000} " +
+                "pre={Pre:0.0}ms hold={Hold:0.0}ms after={After:0.0}ms polls={Polls} valid={Valid} white={White} " +
+                "empty={Empty} errors={Errors} last={Last} lastWhiteScore={WhiteScore:0.000}",
+                areaName, width, height, hit.X, hit.Y, hit.Width, hit.Height, score.HasValue ? "template" : "ocr", score,
+                Stopwatch.GetElapsedTime(_start, _down).TotalMilliseconds, Stopwatch.GetElapsedTime(_down, _released).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(_released).TotalMilliseconds, _polls, _valid, _white, _empty, _errors, _last, _lastWhiteScore);
+        }
+    }
+
     public void RecordSwitchArea()
     {
         if (_enabled)
@@ -116,15 +188,23 @@ internal sealed class TeleportProbeSession
     // 每次重新点目标都开始新的确认观察。实际按键限频仍在 ConfirmAttempt 内跨点击共享。
     internal void MarkTargetClicked()
     {
-        if (!_enabled) return;
+        if (!_details) return;
         _targetClicks++;
+        _option = null;
         _lastClickTicks = _totalSw.ElapsedTicks;
         _confirmPresses = 0;
     }
 
+    // 从本次目标点选结束计到列表选中后首次读到传送按钮。重选耗时只作观察，不进入常规计价。
+    internal void MarkOptionReady(string? id, int reselects, bool fastFirstScan)
+    {
+        if (!_details || _targetClicks == 0) return;
+        _option = (id, reselects, fastFirstScan, (_totalSw.ElapsedTicks - _lastClickTicks) * 1000.0 / Stopwatch.Frequency);
+    }
+
     internal void MarkConfirmPressed()
     {
-        if (!_enabled || _targetClicks == 0 || _actionEndTicks != 0) return;
+        if (!_details || _targetClicks == 0 || _actionEndTicks != 0) return;
         _lastPressTicks = _totalSw.ElapsedTicks;
         if (++_confirmPresses == 1) _firstPressTicks = _lastPressTicks;
     }
@@ -140,7 +220,7 @@ internal sealed class TeleportProbeSession
     internal void RecordCompletion(bool? crossMap, int polls, int fastPolls, double negativeMs, double positiveMs,
         double captureMs, double checkMs, bool intervened)
     {
-        if (!_enabled) return;
+        if (!_details) return;
         _logger.LogDebug(
             "[GeminiCompletion] map={Map} cross={Cross} polls={Polls} fast={Fast} negative={Negative:0.0}ms positive={Positive:0.0}ms capture={Capture:0.0}ms checks={Checks:0.0}ms intervened={Intervened}",
             _mapName, crossMap, polls, fastPolls, negativeMs, positiveMs, captureMs, checkMs, intervened);
@@ -148,7 +228,7 @@ internal sealed class TeleportProbeSession
 
     internal void RecordSamples(TeleportCostCalibration calibration)
     {
-        if (!_enabled) return;
+        if (!_details) return;
         string? samples = calibration.SampleSummary();
         string? wheels = calibration.WheelSummary();
         if (samples is not null || wheels is not null)
@@ -161,8 +241,7 @@ internal sealed class TeleportProbeSession
         double totalMs = _totalSw.Elapsed.TotalMilliseconds;
         if (success)
         {
-            _logger.LogInformation("传送完成，返回主界面（哈基米传送，地图 {Map}，初始定位 {Source}，耗时 {Ms:0}ms）",
-                _mapName, _positionSource ?? "Unknown", totalMs);
+            _logger.LogInformation("传送完成");
         }
 
         if (!_enabled)
@@ -183,6 +262,13 @@ internal sealed class TeleportProbeSession
         string zoomInfo = _zoomMethods is not { Count: > 0 }
             ? "0"
             : $"{_zoomMethods.Count}({string.Join("+", _zoomMethods)})";
+
+        if (_option is { } option)
+        {
+            _logger.LogDebug(
+                "[GeminiOption] map={Map} id={Id} planned={Planned} fastFirstScan={FastFirstScan} reselects={Reselects} ready={Ready:0.0}ms ok={Ok}",
+                _mapName, option.Id, _plannedSecondary, option.FastFirstScan, option.Reselects, option.ReadyMs, success);
+        }
 
         // 只描述最后一次点击到过渡的时序。按键返回不等于游戏已接受输入，补按也不等于首次失败。
         if (_confirmPresses > 0 && _actionEndTicks >= _lastPressTicks && _actionEndTicks > 0)

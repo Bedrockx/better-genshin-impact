@@ -151,7 +151,7 @@ internal static class BigMapBottomRightAreaReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
-            logger.LogDebug(ex, "[GeminiLocate] 大地图右下角地区识别失败");
+            TeleportProbeSession.DetailLogger(logger)?.LogDebug(ex, "[GeminiLocate] 大地图右下角地区识别失败");
             return BottomRightAreaResult.Unknown with
             {
                 ElapsedMs = sw.Elapsed.TotalMilliseconds,

@@ -36,7 +36,7 @@ public class GeminiExecutionTests
                     Assert.Equal(8, count);
                     return Task.FromResult(MapZoomExecutor.ReadRequiredZoom(
                         () => ++reads == 3 && visible ? 4.4 : null, () => waits++));
-                }, _ => throw new InvalidOperationException("未确认当前位置时不能拖动滑块"));
+                }, (_, _) => throw new InvalidOperationException("未确认当前位置时不能拖动滑块"));
             if (CanClick(zoom))
             {
                 clicks++;
@@ -68,7 +68,7 @@ public class GeminiExecutionTests
         var config = new GeminiTeleportConfig();
         c.BeginAttempt(GeminiDelayProfile.Default);
         await Assert.ThrowsAsync<RetryException>(() => MapZoomExecutor.ExecuteZoomAsync(4.5, 4.4, .05, 4.45,
-            Costs, false, c, (_, _) => Task.FromResult(observed), _ => throw new InvalidOperationException()));
+            Costs, false, c, (_, _) => Task.FromResult(observed), (_, _) => throw new InvalidOperationException()));
         c.AbortAttempt(config, 0);
         Assert.Equal(new GeminiLearningState(), config.Learning);
     }
@@ -91,8 +91,9 @@ public class GeminiExecutionTests
                 wheels++;
                 Assert.Equal(1, count);
                 return Task.FromResult(Zoom(after));
-            }, from =>
+            }, (from, purpose) =>
             {
+                Assert.Equal(ZoomPurpose.Recovery, purpose);
                 sliders++;
                 Assert.Equal(Zoom(after), from);
                 return Task.FromResult(Zoom(566));
@@ -117,12 +118,309 @@ public class GeminiExecutionTests
             {
                 steps.Add(count);
                 return Task.FromResult(Zoom(steps.Count == 1 ? 569 : 566));
-            }, _ => throw new InvalidOperationException());
+            }, (_, _) => throw new InvalidOperationException());
         Assert.Equal(new[] { 5, 1 }, steps);
         var config = new GeminiTeleportConfig();
         c.Publish(config, 0);
         Assert.Equal(Zoom(566), zoom);
         Assert.Equal(step, config.Geometry.WheelStep);
+    }
+
+    [Theory]
+    [InlineData(540, 3.925, 550, .375)]
+    [InlineData(540, 3.925, 552, .382)]
+    [InlineData(566, 3.969052, 554, .382)]
+    public async Task AmbiguousFiveNotchArrivalCannotMoveNextChoiceAcrossRiskGroups(
+        int before, double target, int after, double nextDelta)
+    {
+        var tp = new TpConfig();
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        double zoom = await MapZoomExecutor.ExecuteZoomAsync(Zoom(before), target, .05, target + .05,
+            Costs, false, c, (_, count) =>
+            {
+                Assert.Equal(5, count);
+                return Task.FromResult(Zoom(after));
+            }, (_, _) => throw new InvalidOperationException(), 5d / 144);
+        Assert.Equal(Zoom(after), zoom);
+        Assert.Equal("5=0.00", c.WheelSummary());
+        c.Publish(tp.Gemini, 0);
+        Assert.Equal(.085, tp.Gemini.Geometry.WheelStep);
+        var next = new GeminiTeleportSettings(tp).Costs(GeminiDelayProfile.Default, 1)
+            with { LongWheelRecoveryMs = 100 };
+        var choice = TeleportPathPlanner.ChooseZoom(nextDelta, next, false);
+        Assert.True(choice.Wheel);
+        Assert.Equal(4, choice.Notches);
+    }
+
+    [Theory]
+    [InlineData(540, 545, true)]
+    [InlineData(540, 535, true)]
+    [InlineData(540, 544, true)]
+    [InlineData(540, 543, false)]
+    [InlineData(470, 475, false)]
+    [InlineData(609, 604, false)]
+    public async Task OnlyIdentifiableFirstMotionAwayFromEdgesCalibratesWheelStep(int from, int to, bool trusted)
+    {
+        var config = new GeminiTeleportConfig();
+        var c = new TeleportCostCalibration();
+        double target = Zoom(from) + Math.Sign(to - from) * .17;
+        for (int station = 0; station < 2; station++)
+        {
+            c.BeginAttempt(GeminiDelayProfile.Default);
+            double result = await MapZoomExecutor.ExecuteZoomAsync(Zoom(from), target, .05, null, Costs, true, c,
+                (_, n) => { Assert.Equal(2, n); return Task.FromResult(Zoom(to)); },
+                (_, _) => throw new InvalidOperationException(), 5d / 144);
+            Assert.Equal(Zoom(to), result);
+            c.Publish(config, 0);
+            if (station == 0) Assert.Equal(.085, config.Geometry.WheelStep);
+        }
+        double observed = Math.Abs(Zoom(to) - Zoom(from)) / 2;
+        Assert.Equal(trusted ? .085 + .25 * (observed - .085) : .085, config.Geometry.WheelStep, 8);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public async Task ThreeNotchRoundingCannotDisableFutureSamples(int direction)
+    {
+        var tp = new TpConfig();
+        double expected = .085;
+        int first = 0;
+        foreach (int pixels in new[] { 8, 8, 7, 8, 8, 7, 7, 7 })
+        {
+            var c = new TeleportCostCalibration();
+            var s = new GeminiTeleportSettings(tp);
+            var d = s.CreateDelayProfile();
+            c.BeginAttempt(d, s);
+            double actual = Zoom(540 + direction * pixels);
+            double result = await MapZoomExecutor.ExecuteZoomAsync(3.5, 3.5 + direction * .255, .05, null,
+                s.Costs(d, 1), false, c, (_, n) =>
+                {
+                    Assert.Equal(3, n);
+                    return Task.FromResult(actual);
+                }, (_, _) => throw new InvalidOperationException(), 5d / 144);
+            Assert.Equal(actual, result);
+            c.Publish(tp.Gemini, s.ResetVersion);
+            if (first == 0)
+                first = pixels;
+            else
+            {
+                expected += .25 * ((first + pixels) * 5d / 144 / 6 - expected);
+                first = 0;
+            }
+            Assert.Equal(expected, tp.Gemini.Geometry.WheelStep, 10);
+        }
+    }
+
+    [Theory]
+    [InlineData(7, 8, 5)]
+    [InlineData(8, 7, 5)]
+    [InlineData(8, 8, 4)]
+    public void WheelNeedsTwoIndependentStationsBeforeChangingGroup(int a, int b, int nextCount)
+    {
+        var tp = new TpConfig();
+        var c = new TeleportCostCalibration();
+        void Publish(int pixels)
+        {
+            var s = new GeminiTeleportSettings(tp);
+            c.BeginAttempt(s.CreateDelayProfile(), s);
+            c.RecordWheelStep(3, pixels * 5d / 144, 5d / 144);
+            c.RecordWheelStep(3, pixels * 5d / 144, 5d / 144);
+            c.Publish(tp.Gemini, s.ResetVersion);
+        }
+        int NextCount()
+        {
+            var s = new GeminiTeleportSettings(tp);
+            return TeleportPathPlanner.ChooseZoom(.387, s.Costs(s.CreateDelayProfile(), 1), false).Notches;
+        }
+        Publish(a);
+        Assert.Equal(5, NextCount());
+        Publish(-b);
+        Assert.Equal(5, NextCount());
+        Publish(b);
+        Assert.Equal(nextCount, NextCount());
+        double expected = .085 + .25 * ((a + b) * 5d / 144 / 6 - .085);
+        Assert.Equal(expected, tp.Gemini.Geometry.WheelStep, 10);
+        tp.Gemini.ResetLearning();
+        Publish(-a);
+        Assert.Equal(.085, tp.Gemini.Geometry.WheelStep);
+    }
+
+    [Fact]
+    public void InvalidatedWheelObservationsCannotCompleteAPair()
+    {
+        var tp = new TpConfig();
+        var c = new TeleportCostCalibration();
+        void Stage(int count, int pixels, double pixel, bool retry = false, bool interrupted = false)
+        {
+            var s = new GeminiTeleportSettings(tp);
+            c.BeginAttempt(s.CreateDelayProfile(), s, retry);
+            c.RecordWheelStep(count, pixels * pixel, pixel);
+            if (interrupted) c.Interrupt();
+            c.Publish(tp.Gemini, s.ResetVersion);
+            Assert.Equal(.085, tp.Gemini.Geometry.WheelStep);
+        }
+        Stage(3, 8, 5d / 144);
+        Stage(3, 8, 5d / 144, retry: true);
+        Stage(3, 8, 5d / 144, interrupted: true);
+        Stage(2, 5, 5d / 144);
+        Stage(3, 11, 5d / 216);
+        Stage(3, 7, 5d / 144);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(.8)]
+    [InlineData(.6666666666666666)]
+    [InlineData(.5)]
+    public void WheelLearningRejectsAmbiguousCountsAndUsesBothRoundingDirections(double scale)
+    {
+        double pixel = 5 * scale / 144;
+        Assert.False(GeminiGeometry.CanLearnWheelStep(2, .17, double.NaN));
+        Assert.False(GeminiGeometry.CanLearnWheelStep(3, .25, 0));
+        Assert.False(GeminiGeometry.CanLearnWheelStep(3, double.NaN, pixel));
+        Assert.False(GeminiGeometry.CanLearnWheelStep(3, double.PositiveInfinity, pixel));
+        for (int n = 2; n <= MapZoomExecutor.MaxWheelNotchesSingleShot; n++)
+        {
+            double exact = n * .085 / pixel;
+            bool floor = GeminiGeometry.CanLearnWheelStep(n, Math.Floor(exact) * pixel, pixel);
+            bool ceiling = GeminiGeometry.CanLearnWheelStep(n, Math.Ceiling(exact) * pixel, pixel);
+            Assert.Equal(floor, ceiling);
+            if (n == 2) Assert.True(floor);
+            if (n >= 5) Assert.False(floor);
+            // 只检查标定范围内的少一格假设，读数可能向上或向下取整。
+            for (int i = 68; i <= 102; i++)
+            {
+                double lost = (n - 1) * (i / 1000d) / pixel;
+                Assert.False(GeminiGeometry.CanLearnWheelStep(n, Math.Floor(lost) * pixel, pixel));
+                Assert.False(GeminiGeometry.CanLearnWheelStep(n, Math.Ceiling(lost) * pixel, pixel));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryOrLateReadDoesNotRewardWheelOrPublishOrdinarySamples(bool lateRead)
+    {
+        var cfg = new GeminiTeleportConfig { Learning = new() { ShortWheelRecoveryMs = 35 } };
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        double result = await MapZoomExecutor.ExecuteZoomAsync(3.5, 3.67, .05, null, Costs, false, c,
+            (_, n) =>
+            {
+                Assert.Equal(2, n);
+                if (lateRead) c.NoteZoomReadRetry();
+                return Task.FromResult(Zoom(545));
+            }, (_, _) => throw new InvalidOperationException(), 5d / 144,
+            lateRead ? ZoomPurpose.Planned : ZoomPurpose.Recovery);
+        Assert.Equal(Zoom(545), result);
+        Assert.Null(c.SampleSummary());
+        Assert.Null(c.WheelSummary());
+        c.Publish(cfg, 0);
+        Assert.Equal(35, cfg.Learning.ShortWheelRecoveryMs);
+        Assert.Equal(.085, cfg.Geometry.WheelStep);
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        Assert.Equal(0, c.ZoomReadRetries);
+    }
+
+    [Fact]
+    public async Task RecoveryZoomCannotContaminateOtherPlannedSamplesInSameStation()
+    {
+        var cfg = new GeminiTeleportConfig();
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        c.RecordLocalLocate(65);
+        // 初始定位自救、拖动锚点拉远、终检复原，均在同一次外层传送内完成。
+        foreach (var (from, target) in new[] { (Zoom(516), 4.4), (3.6, 4.4), (5.5, 4.4) })
+        {
+            await MapZoomExecutor.ExecuteZoomAsync(from, target, .05, 4.45,
+                Costs with { EnableWheelZoom = false }, true, c,
+                (_, _) => throw new InvalidOperationException(), (start, purpose) =>
+                {
+                    Assert.Equal(ZoomPurpose.Recovery, purpose);
+                    MapZoomExecutor.RecordSettledSlider(c, purpose, start, target, target, Zoom(566), 300, true);
+                    return Task.FromResult(Zoom(566));
+                }, 5d / 144, ZoomPurpose.Recovery);
+        }
+        Assert.Equal("Locate=65.00", c.SampleSummary());
+        MapZoomExecutor.RecordSettledSlider(c, ZoomPurpose.Planned, 3, 4.3, 4.25, 4.35, 300, true);
+        c.Publish(cfg, 0);
+        Assert.Equal(55.5, cfg.CostLocalLocateMs);
+        Assert.Equal(281, cfg.CostZoomSliderBaseMs);
+        Assert.Equal(.06, cfg.Geometry.SliderBias, 8);
+    }
+
+    [Fact]
+    public async Task RecoveringSliderCannotAgeWheelHistoryButActualWheelFailureStillCounts()
+    {
+        var cfg = new GeminiTeleportConfig { Learning = new() { LongWheelRecoveryMs = 100 } };
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        Task<double> Recover(double _, ZoomPurpose purpose)
+        {
+            Assert.Equal(ZoomPurpose.Recovery, purpose);
+            return Task.FromResult(3.925);
+        }
+        var costs = Costs with { LongWheelRecoveryMs = 100 };
+        Assert.Equal(5, TeleportPathPlanner.ChooseZoom(.425, costs, false).Notches);
+        await MapZoomExecutor.ExecuteZoomAsync(3.5, 3.925, .05, null, costs, false, c,
+            (_, _) => throw new InvalidOperationException(), Recover, 5d / 144, ZoomPurpose.Recovery);
+        Assert.Null(c.WheelSummary());
+        await MapZoomExecutor.ExecuteZoomAsync(3.5, 3.925, .05, null, Costs, false, c,
+            (_, _) => Task.FromResult(3.5), Recover, 5d / 144, ZoomPurpose.Recovery);
+        Assert.Null(c.SampleSummary());
+        Assert.StartsWith("5=", c.WheelSummary());
+        c.Publish(cfg, 0);
+        Assert.Equal(0, cfg.Learning.LongWheelSkipped);
+        Assert.True(cfg.Learning.LongWheelRecoveryMs > 95);
+    }
+
+    [Fact]
+    public async Task SuccessfulTwoNotchCorrectionOnlyChargesInitialLongWheelOnce()
+    {
+        var config = new GeminiTeleportConfig();
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        var sent = new List<int>();
+        double zoom = await MapZoomExecutor.ExecuteZoomAsync(3.5, 3.925, .05, 3.975, Costs, false, c,
+            (_, count) =>
+            {
+                sent.Add(count);
+                return Task.FromResult(Zoom(sent.Count == 1 ? 547 : 552));
+            }, (_, _) => throw new InvalidOperationException(), 5d / 144);
+        Assert.Equal(new[] { 5, 2 }, sent);
+        Assert.Equal(Zoom(552), zoom);
+        Assert.Null(c.SampleSummary());
+        Assert.StartsWith("5=", c.WheelSummary());
+        Assert.DoesNotContain(",", c.WheelSummary());
+        c.Publish(config, 0);
+        Assert.Equal(.085, config.Geometry.WheelStep);
+        Assert.Equal(80, config.CostZoomWheelBaseMs);
+        Assert.Equal(0, config.Learning.ShortWheelRecoveryMs);
+        Assert.True(config.Learning.LongWheelRecoveryMs > 0);
+        var state = config.Learning;
+        c.AbortAttempt(config, 0);
+        Assert.Equal(state, config.Learning);
+    }
+
+    [Theory]
+    [InlineData(3, 4.3, 4.25, 4.35, true, .06)]
+    [InlineData(3, 4.3, 4.25, 3, false, 0)]
+    [InlineData(3, 4.3, 4.25, 2.95, false, 0)]
+    [InlineData(3, 5.8, 5.8, 5.9, true, 0)]
+    [InlineData(3, 1.2, 1.1, 1.2, true, 0)]
+    public void PlannedSettledSliderSeparatesPriceFromUsableBias(double from, double target, double aimed,
+        double actual, bool priced, double bias)
+    {
+        var config = new GeminiTeleportConfig();
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        MapZoomExecutor.RecordSettledSlider(c, ZoomPurpose.Planned, from, target, aimed, actual, 300, returnCursor: true);
+        c.Publish(config, 0);
+        Assert.Equal(priced ? 281 : 280, config.CostZoomSliderBaseMs);
+        Assert.Equal(bias, config.Geometry.SliderBias, 8);
     }
 
     [Theory]
@@ -140,7 +438,7 @@ public class GeminiExecutionTests
         c.BeginAttempt(cp.DelayProfile);
         await MapZoomExecutor.ExecuteZoomAsync(3, 3.51, .05, null, cp, returnCursor, c,
             (_, n) => { wheels += n; return Task.FromResult(3.51); },
-            _ => { sliders++; return Task.FromResult(3.51); });
+            (_, purpose) => { Assert.Equal(ZoomPurpose.Planned, purpose); sliders++; return Task.FromResult(3.51); });
         Assert.Equal(returnCursor ? 6 : 0, wheels);
         Assert.Equal(returnCursor ? 0 : 1, sliders);
         if (!returnCursor)
@@ -177,7 +475,7 @@ public class GeminiExecutionTests
         Assert.True(TeleportPathPlanner.ChooseZoom(.3, next, false).Wheel);
         c.BeginAttempt(profile, snapshot);
         Assert.Equal(3.6, await MapZoomExecutor.ExecuteZoomAsync(4.4, 3.6, .05, 3.65, next, false, c,
-            (_, _) => throw new InvalidOperationException(), _ => Task.FromResult(3.6)), 8);
+            (_, _) => throw new InvalidOperationException(), (_, _) => Task.FromResult(3.6)), 8);
         c.Publish(tp.Gemini, 0);
         Assert.Equal(1, tp.Gemini.Learning.LongWheelSkipped);
         Assert.Equal(0, tp.Gemini.Learning.ShortWheelSkipped);
@@ -291,7 +589,7 @@ public class GeminiExecutionTests
         Task<double> ZoomOnce(double from, double target, double? limit) =>
             MapZoomExecutor.ExecuteZoomAsync(from, target, .05, limit, costs, false, c,
                 (_, n) => { notches.Add(n); return Task.FromResult(Zoom(notches.Count == 1 ? 575 : 566)); },
-                _ => throw new InvalidOperationException());
+                (_, _) => throw new InvalidOperationException());
         double intermediate = await ZoomOnce(plan.CurrentZoom, chosen.FirstTravelZoom!.Value, firstLimit);
         Assert.True(GeminiTpTask.NeedsPostZoom(true, intermediate, 4.4, .05));
         Assert.Equal(Zoom(575), intermediate);
@@ -763,7 +1061,7 @@ public class GeminiExecutionTests
                 return Task.FromResult(Zoom(566));
             }
             zoom = await MapZoomExecutor.ExecuteZoomAsync(zoom, 4.4, .05, limit,
-                Costs, false, new TeleportCostCalibration(), (from, _) => Restore(from), Restore);
+                Costs, false, new TeleportCostCalibration(), (from, _) => Restore(from), (from, _) => Restore(from));
         }
         Assert.True(GeminiTpTask.IsClickZoomValid(zoom, limit));
         Assert.Equal(reuse ? 0 : 1, corrections);

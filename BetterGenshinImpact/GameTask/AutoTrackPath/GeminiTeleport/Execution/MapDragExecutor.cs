@@ -99,6 +99,7 @@ internal sealed class MapDragExecutor
     private readonly GeminiTeleportAssets _assets;
     private readonly string _mapMatchingMethod;
     private readonly ILogger _logger;
+    private readonly ILogger? _detailLogger;
     private readonly CancellationToken _ct;
     private readonly GeminiDelayProfile _delays;
 
@@ -118,6 +119,7 @@ internal sealed class MapDragExecutor
         _assets = assets;
         _mapMatchingMethod = mapMatchingMethod;
         _logger = logger;
+        _detailLogger = TeleportProbeSession.DetailLogger(logger);
         _ct = ct;
         _delays = delays;
     }
@@ -270,7 +272,7 @@ internal sealed class MapDragExecutor
             using var close = frame.Find(_assets.MapCloseButtonWhiteRo);
             if (scale.IsExist() && close.IsExist())
             {
-                _logger.LogWarning("[GeminiDrag] 检测到弹层遮挡拖动，按 ESC 关闭后重试");
+                _logger.LogWarning("弹窗遮挡地图，关闭后重新拖动");
                 _runtime.Input.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
                 await PreciseDelayHelper.DelayAsync(_runtime, _delays.PopupDismissAfterEscDelayMs, _ct);
             }
@@ -452,13 +454,13 @@ internal sealed class MapDragExecutor
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
                         {
-                            _logger.LogDebug("[GeminiDrag] 定位后画布复检异常: {Msg}", ex.Message);
+                            _detailLogger?.LogDebug("[GeminiDrag] 定位后画布复检异常: {Msg}", ex.Message);
                         }
 
                         if (mapMoved)
                         {
                             settledOnce = false;
-                            _logger.LogDebug(
+                            _detailLogger?.LogDebug(
                                 "[GeminiDrag] 定位期间画布仍在移动，等待彻底停稳后重定位");
                             var (_, retryFrame, _, _) = await WaitDragSettleAsync(
                                 sampleBefore: null,
@@ -506,9 +508,7 @@ internal sealed class MapDragExecutor
         {
             if (noMotionAfterDrag)
             {
-                _logger.LogWarning(
-                    "[GeminiDrag] 拖后画面无变化（{Samples}点采样未动），跳过识别并拉黑起点({SX:0},{SY:0})重选跑道",
-                    sampleBefore.Length, startPt.X, startPt.Y);
+                _logger.LogWarning("地图画面未变化，换个位置重新拖动");
             }
 
             probe?.RecordDrag();
@@ -547,7 +547,7 @@ internal sealed class MapDragExecutor
             double deadDist = predictedCenter.DistanceTo(currentCenter);
             double deadRatio = rawExpectedWorldDist > 1e-3 ? deadDist / rawExpectedWorldDist : 0;
             probe?.RecordDrag();
-            _logger.LogDebug(
+            _detailLogger?.LogDebug(
                 "[GeminiDrag] 单段定位未通过，采信预测中心(found={Found},dist={Dist:0},ratio={Ratio:0.00},cos={Cos:0.00})",
                 locateResult.Found && !locateResult.UsedDeadReckon, jumpFromPred, ratio, cosine);
 
@@ -567,9 +567,7 @@ internal sealed class MapDragExecutor
 
         if (locationStatus == DragLocationStatus.NoMotion)
         {
-            _logger.LogWarning(
-                "[GeminiDrag] 拖动未生效（实测位移 {Actual:0}, ratio={Ratio:0.000}, 期望 {Exp:0}），拉黑起点({SX:0},{SY:0})重选跑道",
-                actualWorldDist, ratio, rawExpectedWorldDist, startPt.X, startPt.Y);
+            _logger.LogWarning("地图拖动未生效，换个位置重试");
 
             probe?.RecordDrag();
 
@@ -609,7 +607,7 @@ internal sealed class MapDragExecutor
         }
 
         probe?.RecordDrag();
-        _logger.LogDebug(
+        _detailLogger?.LogDebug(
             "[GeminiDrag] step={Iter} zoom={Zoom:0.00} start=({Sx:0},{Sy:0}) needPx={Need:0} dragPx={Drag:0}/{MaxR:0} actualW={ActW:0} ratio={Ratio:0.00} cos={Cos:0.00}",
             iteration + 1,
             currentZoom,
@@ -646,7 +644,7 @@ internal sealed class MapDragExecutor
         if (_settings.DebugProbeMode)
         {
             // eligible 只表示本段通过斜率筛选。整次传送失败、中断、重试或重置时不会发布。
-            _logger.LogDebug(
+            _detailLogger?.LogDebug(
                 "[GeminiGeometry] map={Map} zoom={Zoom:0.000} slope={Slope:0.0000} travel={Travel:0.0} predicted={Predicted:0.0} actual={Actual:0.0} error={Error:0.0} eligible={Eligible} measured={Measured:0.000} final={Final:0.000}",
                 segment.MapName, segment.Zoom, segment.Slope, segment.Travel, segment.Predicted, segment.Actual, segment.Error,
                 eligible, segment.End.MeasuredZoom, finalZoom);
@@ -756,7 +754,7 @@ internal sealed class MapDragExecutor
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
-            _logger.LogDebug("[GeminiDrag] 读取动态遮挡帧失败: {Msg}", ex.Message);
+            _detailLogger?.LogDebug("[GeminiDrag] 读取动态遮挡帧失败: {Msg}", ex.Message);
             return null;
         }
     }
@@ -977,7 +975,7 @@ internal sealed class MapDragExecutor
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
                 {
-                    _logger.LogDebug("[GeminiDrag] 阶段A运动检测异常: {Msg}", ex.Message);
+                    _detailLogger?.LogDebug("[GeminiDrag] 阶段A运动检测异常: {Msg}", ex.Message);
                 }
 
                 await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);
@@ -1039,7 +1037,7 @@ internal sealed class MapDragExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                _logger.LogDebug("[GeminiDrag] 阶段B稳定检测异常: {Msg}", ex.Message);
+                _detailLogger?.LogDebug("[GeminiDrag] 阶段B稳定检测异常: {Msg}", ex.Message);
                 hits = 0;
             }
             finally

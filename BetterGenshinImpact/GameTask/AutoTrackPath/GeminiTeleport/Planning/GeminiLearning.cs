@@ -10,16 +10,26 @@ namespace BetterGI.Plugin.GeminiTeleport;
 internal sealed record GeminiLearning(double Alpha, int PollMs)
 {
     internal const double TieRatio = .04;
+    private const double MediumAlpha = .05;
+    private const double HighAlpha = .07;
     private const double MaxProfileAlpha = .12;
+
+    // 局部定位与落地中心可跟随全部六档。切区、滑块、二选和拖动合价误估可能引入额外动作，
+    // 高档也只按日常档更新。滚轮基础价的低估在更快更新时有所减轻，只放宽到相邻一档。
+    internal double RouteCostAlpha => Math.Min(Alpha, MediumAlpha);
+    internal double WheelCostAlpha => Math.Min(Alpha, HighAlpha);
+
+    // 冷启动仍按站取均值。历史充分后，不因提高档位而更快撤掉拖动安全余量。
+    internal double DragErrorAlpha(int count) => Math.Max(RouteCostAlpha, 1d / (count + 1));
 
     internal static GeminiLearning ForLevel(int level) => level switch
     {
         0 => new(.025, 110),
-        2 => new(.07, 80),
+        2 => new(HighAlpha, 80),
         3 => new(.09, 70),
         4 => new(MaxProfileAlpha, 60),
         5 => new(.18, 50),
-        _ => new(.05, 90)
+        _ => new(MediumAlpha, 90)
     };
 
     internal GeminiLearningState Normalize(GeminiLearningState s)
@@ -149,11 +159,53 @@ internal sealed record GeminiGeometry
     internal ImmutableDictionary<string, double> Slopes { get; init; } = ImmutableDictionary<string, double>.Empty;
     internal ImmutableDictionary<string, Point2f> SwitchCenters { get; init; } = ImmutableDictionary<string, Point2f>.Empty;
 
+    private const double WheelGain = .25;
+    private const double WheelChangeLimit = .05;
+
+    internal static bool CanLearnWheelStep(int count, double travel, double zoomPerPixel)
+    {
+        if (count is < 2 or > MapZoomExecutor.MaxWheelNotchesSingleShot
+            || travel is not (> 0 and <= 5) || zoomPerPixel is not (> 0 and <= 5))
+            return false;
+
+        // 起止各有半像素量化误差。用固定的出厂步距划分可采信的两种相邻读数，
+        // 避免某次向上舍入抬高估值后，同样的读数反而不能再学。
+        double expectedPixels = count * Default.WheelStep / zoomPerPixel;
+        double lower = Math.Floor(expectedPixels) * zoomPerPixel;
+        double upper = Math.Ceiling(expectedPixels) * zoomPerPixel;
+        const double epsilon = 1e-8;
+        if (Math.Abs(travel - lower) > epsilon && Math.Abs(travel - upper) > epsilon) return false;
+
+        // 以出厂值上浮 20%（原单笔增益 .25 未触发 5% 限幅的上沿）筛查少一格的可能。
+        // 较小读数也必须能区分，否则两种读数都不用。此筛选不证明每格都已接收。
+        double upperStep = Default.WheelStep * (1 + WheelChangeLimit / WheelGain);
+        return lower - zoomPerPixel > (count - 1) * upperStep + epsilon;
+    }
+
+    // 正负格数区分方向。每个方向和格数只保留一笔，配置重置时随几何快照一并清除。
+    private ImmutableDictionary<int, (double Travel, double Pixel)> PendingWheels { get; init; }
+        = ImmutableDictionary<int, (double, double)>.Empty;
+
+    internal GeminiGeometry ObserveWheelStep(int count, double movement, double pixel)
+    {
+        int key = Math.Sign(movement) * count;
+        double travel = Math.Abs(movement);
+        if (!PendingWheels.TryGetValue(key, out var previous) || previous.Pixel != pixel)
+            return this with { PendingWheels = PendingWheels.SetItem(key, (travel, pixel)) };
+
+        // 两次独立成功传送的合计位移只更新一次，避免单次像素舍入立即改变下一站的滚轮分组。
+        return WithWheelStep((previous.Travel + travel) / (2 * count)) with
+        {
+            PendingWheels = PendingWheels.Remove(key)
+        };
+    }
+
     internal GeminiGeometry WithWheelStep(double observed)
     {
         // 单像素噪声和丢格均会影响步距，单次最多改变 5%。
-        double delta = .25 * (Math.Clamp(observed, .02, .25) - WheelStep);
-        return this with { WheelStep = Math.Clamp(WheelStep + Math.Clamp(delta, -.05 * WheelStep, .05 * WheelStep), .02, .25) };
+        double delta = WheelGain * (Math.Clamp(observed, .02, .25) - WheelStep);
+        double limit = WheelChangeLimit * WheelStep;
+        return this with { WheelStep = Math.Clamp(WheelStep + Math.Clamp(delta, -limit, limit), .02, .25) };
     }
 
     // 提瓦特低档在 3.2 到 4.4 间插值，范围外取端点，避免向样本稀少的极端缩放外推。

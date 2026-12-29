@@ -524,7 +524,7 @@
   "旧版缩放、滚轮、识别延时或开图设置仍在生效。恢复默认参数可清除这些限制。": "Sono ancora attive le precedenti impostazioni di zoom, rotellina, ritardo di riconoscimento o apertura della mappa. Ripristina i valori predefiniti per rimuovere questi limiti.",
   "恢复哈基米默认参数": "Ripristina i valori predefiniti di Hajimi",
   "自适应学习强度": "Intensità di apprendimento adattivo",
-  "档位越高，适应耗时变化越快，预计落地时检测越频繁。日常推荐 Medium。": "I livelli superiori si adattano più rapidamente e controllano più spesso in prossimità dell’arrivo. Per l’uso quotidiano si consiglia Medium.",
+  "档位越高，耗时估计更新越快，临近落地时检测越频繁。高风险操作的学习速度受限。键鼠间隔使用下方的传送操作间隔倍率。日常推荐 Medium。": "I livelli più alti aggiornano le stime più rapidamente e aumentano i controlli in prossimità dell’arrivo. Per le azioni più rischiose la velocità di apprendimento è limitata. Il moltiplicatore dell’intervallo di teletrasporto qui sotto regola i tempi di input. Per l’uso quotidiano si consiglia Medium.",
   "同时清除自适应学习数据。哈基米传送开关和通用设置保持不变。": "Cancella anche i dati di apprendimento. L’interruttore del teletrasporto Hajimi e le impostazioni generali restano invariati.",
   "地图移动过程中是否缩放地图": "Zoom della mappa durante lo spostamento",
   "地图追踪": "Tracciamento mappa",

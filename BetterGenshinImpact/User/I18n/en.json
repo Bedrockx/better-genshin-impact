@@ -524,7 +524,7 @@
   "旧版缩放、滚轮、识别延时或开图设置仍在生效。恢复默认参数可清除这些限制。": "Legacy zoom, wheel, recognition delay or map opening settings are still in effect. Restore defaults to remove these limits.",
   "恢复哈基米默认参数": "Restore Hajimi defaults",
   "自适应学习强度": "Adaptive learning intensity",
-  "档位越高，适应耗时变化越快，预计落地时检测越频繁。日常推荐 Medium。": "Higher levels adapt faster to timing changes and check more often near arrival. Medium is recommended for daily use.",
+  "档位越高，耗时估计更新越快，临近落地时检测越频繁。高风险操作的学习速度受限。键鼠间隔使用下方的传送操作间隔倍率。日常推荐 Medium。": "Higher levels update time estimates faster and check more often near arrival. Higher-risk actions learn at a limited rate. The Teleport Interval Multiplier below controls input timing. Medium is recommended for daily use.",
   "同时清除自适应学习数据。哈基米传送开关和通用设置保持不变。": "Also clears adaptive learning data. The Hajimi Teleport switch and general settings stay unchanged.",
   "地图移动过程中是否缩放地图": "Zoom the map while moving",
   "地图追踪": "Map Tracking",

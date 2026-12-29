@@ -90,7 +90,7 @@ internal static class MiniMapParallelLocator
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
-            logger.LogDebug(ex, "[GeminiLocate] 开图前小地图截图失败，跳过 L1 并行定位");
+            TeleportProbeSession.DetailLogger(logger)?.LogDebug(ex, "[GeminiLocate] 开图前小地图截图失败，跳过 L1 并行定位");
             return null;
         }
 
@@ -122,7 +122,7 @@ internal static class MiniMapParallelLocator
 
                     if (!IsLocalMatchDisplacementPlausible(navImg, imgPos, navAgeMs))
                     {
-                        logger.LogDebug(
+                        TeleportProbeSession.DetailLogger(logger)?.LogDebug(
                             "[GeminiLocate] L1 局部匹配位移过大，先验={Prior}、命中={Match}、缓存年龄={AgeMs:0}ms、位移上限={MaxJump:0}px",
                             navImg, imgPos, navAgeMs, GetMaxLocalJumpImagePx(navAgeMs));
                         return null;
@@ -144,7 +144,7 @@ internal static class MiniMapParallelLocator
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                logger.LogDebug(ex, "[GeminiLocate] L1 小地图并行定位异常");
+                TeleportProbeSession.DetailLogger(logger)?.LogDebug(ex, "[GeminiLocate] L1 小地图并行定位异常");
                 return null;
             }
         });
@@ -173,7 +173,7 @@ internal static class MiniMapParallelLocator
 
         if (!task.IsCompleted)
         {
-            logger.LogDebug("[GeminiLocate] L1 小地图仍在收尾，同步等待其安全退出避免状态竞争");
+            TeleportProbeSession.DetailLogger(logger)?.LogDebug("[GeminiLocate] L1 小地图仍在收尾，同步等待其安全退出避免状态竞争");
         }
 
         var result = await task;

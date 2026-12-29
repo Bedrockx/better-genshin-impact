@@ -27,6 +27,16 @@ internal sealed class TeleportCostCalibration
 
     private readonly List<(Cost Kind, double Ms)> _samples = [];
     private readonly List<Func<GeminiGeometry, GeminiGeometry>> _geometry = [];
+    private bool _recordedWheelStep;
+
+    internal void RecordWheelStep(int count, double movement, double pixel)
+    {
+        // 同站多次缩放共用同一起始快照，不能互作独立证据。
+        if (_recordedWheelStep || _retry || _interrupted
+            || !GeminiGeometry.CanLearnWheelStep(count, Math.Abs(movement), pixel)) return;
+        _recordedWheelStep = true;
+        RecordGeometry(s => s.ObserveWheelStep(count, movement, pixel));
+    }
 
     internal void RecordGeometry(Func<GeminiGeometry, GeminiGeometry> update)
     {
@@ -44,6 +54,8 @@ internal sealed class TeleportCostCalibration
     private int _dragCount;
     private bool _retry;
     internal bool? CrossMap { get; set; }
+    internal int ZoomReadRetries { get; private set; }
+    internal void NoteZoomReadRetry() => ZoomReadRetries++;
 
     internal void RecordSkippedWheel(int notches)
     {
@@ -109,6 +121,8 @@ internal sealed class TeleportCostCalibration
     {
         _retry = retry;
         CrossMap = null;
+        ZoomReadRetries = 0;
+        _recordedWheelStep = false;
         _wheels.Clear();
         _completion = _dragError = _dragCount = 0;
         _policy = settings?.Policy ?? GeminiLearning.ForLevel(1);
@@ -194,6 +208,12 @@ internal sealed class TeleportCostCalibration
 
         double Update(Cost kind, double current, double initial)
         {
+            double alpha = kind switch
+            {
+                Cost.Locate => _policy.Alpha,
+                Cost.Wheel => _policy.WheelCostAlpha,
+                _ => _policy.RouteCostAlpha
+            };
             double? slow = null;
             bool accepted = false;
             foreach (var sample in _samples)
@@ -205,12 +225,12 @@ internal sealed class TeleportCostCalibration
                     continue;
                 }
                 accepted = true;
-                current += Math.Clamp(_policy.Alpha * (Math.Min(sample.Ms, current * 2) - current), -.05 * current, .05 * current);
+                current += Math.Clamp(alpha * (Math.Min(sample.Ms, current * 2) - current), -.05 * current, .05 * current);
             }
             if (accepted)
                 config.SlowCosts.Clear((int)kind);
             else if (slow is double ms && config.SlowCosts.Confirm((int)kind, ms))
-                current += Math.Min(_policy.Alpha, .05) * current;
+                current += Math.Min(alpha, .05) * current;
             return current;
         }
 
@@ -230,7 +250,7 @@ internal sealed class TeleportCostCalibration
                 if (_dragCount > 0)
                     state = state with
                     {
-                        DragErrorPx = state.DragErrorPx + Math.Max(_policy.Alpha, 1d / (1 + state.DragCount))
+                        DragErrorPx = state.DragErrorPx + _policy.DragErrorAlpha(state.DragCount)
                             * (_dragError / _dragCount - state.DragErrorPx),
                         DragCount = Math.Min(1000, state.DragCount + 1)
                     };

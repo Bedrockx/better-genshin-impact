@@ -1391,7 +1391,7 @@
                             </ComboBox>
                             <StackPanel>
                                 <ui:TextBlock Text="{i18n:T 自适应学习强度}" TextWrapping="Wrap" />
-                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 档位越高，适应耗时变化越快，预计落地时检测越频繁。日常推荐 Medium。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 档位越高，耗时估计更新越快，临近落地时检测越频繁。高风险操作的学习速度受限。键鼠间隔使用下方的传送操作间隔倍率。日常推荐 Medium。}" />
                             </StackPanel>
                         </DockPanel>
 

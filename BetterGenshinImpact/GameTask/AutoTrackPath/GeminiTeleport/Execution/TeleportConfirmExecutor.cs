@@ -60,6 +60,9 @@ internal sealed class TeleportConfirmExecutor
 
         public bool LoadingScreenSeen { get; set; }
 
+        internal void MarkOptionReady(string? id, int reselects, bool fastFirstScan)
+            => probe?.MarkOptionReady(id, reselects, fastFirstScan);
+
         public bool TryPress(int gapMs, int frameVersion, Func<int> ensureActive, Action press, Func<long> clock)
         {
             // 失焦或暂停后丢弃旧帧决定，交给下一轮重新识别按钮。
@@ -106,7 +109,7 @@ internal sealed class TeleportConfirmExecutor
     private readonly AllConfig _config;
     private readonly GeminiTeleportAssets _assets;
     private readonly BlessingOfTheWelkinMoonTask _welkinTask;
-    private readonly ILogger _logger;
+    private readonly ILogger? _detailLogger;
     private readonly CancellationToken _ct;
     private readonly GeminiDelayProfile _delays;
     private readonly Rect _captureRect;
@@ -124,7 +127,7 @@ internal sealed class TeleportConfirmExecutor
         _config = config;
         _assets = assets;
         _welkinTask = welkinTask;
-        _logger = logger;
+        _detailLogger = TeleportProbeSession.DetailLogger(logger);
         _ct = ct;
         _delays = delays;
         _captureRect = runtime.SystemInfo.ScaleMax1080PCaptureRect;
@@ -271,7 +274,7 @@ internal sealed class TeleportConfirmExecutor
                 }
 
                 optionListReopened = true;
-                _logger.LogDebug("[GeminiConfirm] 选项列表点击后关闭，原位重开 ({X:0},{Y:0})", x, y);
+                _detailLogger?.LogDebug("[GeminiConfirm] 选项列表点击后关闭，原位重开 ({X:0},{Y:0})", x, y);
             }
         }
 
@@ -286,13 +289,13 @@ internal sealed class TeleportConfirmExecutor
 
             if (useOffsetFallback)
             {
-                _logger.LogDebug("[GeminiConfirm] 精确中心点击未命中传送面板，改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
+                _detailLogger?.LogDebug("[GeminiConfirm] 精确中心点击未命中传送面板，改点微偏上方(-10px)({X:0},{Y:0})", clickX, fallbackY);
                 transitionObserved = await ClickAndTryConfirmAsync(clickX, fallbackY);
             }
 
             if (!transitionObserved && recenterAndRecomputeClickAsync is not null)
             {
-                _logger.LogDebug("[GeminiConfirm] 点击未命中({Reason})，尝试精定位补点",
+                _detailLogger?.LogDebug("[GeminiConfirm] 点击未命中({Reason})，尝试精定位补点",
                     prioritizeRecomputeOnMiss ? "几何直点" : isNearEdge ? "近屏幕边缘" : useOffsetFallback ? "已试-10px" : "偏移点受遮挡");
                 await DismissWhitePanelIfOpenAsync();
                 if (await recenterAndRecomputeClickAsync() is not (double rx, double ry))
@@ -504,6 +507,7 @@ internal sealed class TeleportConfirmExecutor
             {
                 // 只计列表出现、选中、详情就绪的额外耗时，不含确认键、过渡或加载。
                 long ready = Stopwatch.GetTimestamp();
+                confirm.MarkOptionReady(targetTp?.Id, reclickCount, optionStart.HasValue);
                 var status = await ConfirmVisibleTeleportButtonAsync(ra, confirm);
                 if (status == PointConfirmStatus.Confirmed && optionStart is long start && reclickCount == 0)
                 {
@@ -621,7 +625,7 @@ internal sealed class TeleportConfirmExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                _logger.LogDebug("[GeminiConfirm] 探测传送按钮异常: {Msg}", ex.Message);
+                _detailLogger?.LogDebug("[GeminiConfirm] 探测传送按钮异常: {Msg}", ex.Message);
             }
             finally
             {
@@ -636,7 +640,7 @@ internal sealed class TeleportConfirmExecutor
                     // 水下/地下跨层传送会先播放约 700~900ms 切层动画再弹出面板，自动放宽一次超时避免误判
                     extendedForLayerSwitch = true;
                     popupDeadline = Environment.TickCount64 + (extendedPopupTimeoutMs - basePopupTimeoutMs);
-                    _logger.LogDebug("[GeminiConfirm] 疑似触发水下/地下跨层动画，宽限等待传送面板弹出");
+                    _detailLogger?.LogDebug("[GeminiConfirm] 疑似触发水下/地下跨层动画，宽限等待传送面板弹出");
                 }
                 else
                 {
@@ -699,12 +703,12 @@ internal sealed class TeleportConfirmExecutor
                 if (buttonVisible && lumDelta < 12.0 && repressCount < maxRepress && TryPressConfirmKey(confirm))
                 {
                     repressCount++;
-                    _logger.LogDebug("[GeminiConfirm] 阶段 2 亮度未变化，容错重按 F 键（第 {N} 次）", repressCount);
+                    _detailLogger?.LogDebug("[GeminiConfirm] 阶段 2 亮度未变化，容错重按 F 键（第 {N} 次）", repressCount);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                _logger.LogDebug("[GeminiConfirm] 阶段 2 异常: {Msg}", ex.Message);
+                _detailLogger?.LogDebug("[GeminiConfirm] 阶段 2 异常: {Msg}", ex.Message);
             }
 
             await PreciseDelayHelper.DelayAsync(_runtime, 16, _ct);
@@ -768,7 +772,6 @@ internal sealed class TeleportConfirmExecutor
             bool seen = await WaitForLoadingScreenAsync(timeoutMs: loadingTimeoutMs, intervalMs: 200);
             if (!seen)
             {
-                _logger.LogWarning("[传送] 未观察到传送过渡页，疑似传送被打断");
                 throw new TeleportLoadingTimeoutException($"阶段 1 在 {loadingTimeoutMs / 1000.0:0.#}s 内未观察到传送过渡页");
             }
         }
@@ -804,7 +807,6 @@ internal sealed class TeleportConfirmExecutor
                 captureMs += acquired - start;
                 if (requireLoadingScreen && GeminiVision.IsInRevivePrompt(capture))
                 {
-                    _logger.LogWarning("[传送] 传送过程中检测到复苏弹窗，疑似角色死亡");
                     throw new TeleportLoadingTimeoutException("传送中检测到复苏弹窗，传送失败");
                 }
 
@@ -914,14 +916,14 @@ internal sealed class TeleportConfirmExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                _logger.LogDebug(ex, "[GeminiConfirm] 二次选点候选识别异常");
+                _detailLogger?.LogDebug(ex, "[GeminiConfirm] 二次选点候选识别异常");
                 return default;
             }
         }
 
         async Task<OptionCandidate> ClickAsync(ImageRegion frame, OptionCandidate candidate)
         {
-            _logger.LogDebug("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
+            _detailLogger?.LogDebug("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
             using var clickRa = frame.DeriveCrop(candidate.ClickRect);
             await FastInputHelper.FastClickRegionAsync(
                 _runtime, clickRa, preDownMs: preDownMs ?? _delays.OptionListClickPreDownMs,

@@ -56,13 +56,14 @@ internal sealed class AreaSwitchExecutor
         ["尘歌壶"] = GameTextKeys.Map.Area.SereniteaPot,
     }.ToFrozenDictionary();
 
-    private readonly record struct DrawerAreaHit(Rect Rect, int Width, int Height, bool UsedOcr = false, Rect? Springboard = null);
+    private readonly record struct DrawerAreaHit(Rect Rect, int Width, int Height, double? Score = null, bool IsSpringboard = false);
 
     private readonly GeminiRuntime _runtime;
     private readonly GeminiTeleportAssets _assets;
     private readonly SwitchAreaRegionAssets _switchAssets;
     private readonly CultureInfo _cultureInfo;
     private readonly ILogger _logger;
+    private readonly ILogger? _detailLogger;
     private readonly CancellationToken _ct;
     private readonly GeminiDelayProfile _delays;
     private readonly Rect _captureRect;
@@ -84,6 +85,7 @@ internal sealed class AreaSwitchExecutor
         _measureFrameZoom = measureFrameZoom;
         _cultureInfo = cultureInfo;
         _logger = logger;
+        _detailLogger = TeleportProbeSession.DetailLogger(logger);
         _ct = ct;
         _delays = delays;
         _captureRect = runtime.SystemInfo.ScaleMax1080PCaptureRect;
@@ -104,11 +106,11 @@ internal sealed class AreaSwitchExecutor
         long switchStart = Stopwatch.GetTimestamp();
         await OpenAreaDrawerAsync();
         var hit = await FindDrawerAreaAsync(areaName, resetIfAlreadySelected && isMoonCanon);
-        if (hit.Springboard is Rect mondstadt)
+        if (hit.IsSpringboard)
         {
             usedMondstadtSpringboard = true;
-            _logger.LogDebug("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
-            var (springboardTick, _) = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height);
+            _detailLogger?.LogDebug("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
+            var (springboardTick, _) = await ClickDrawerAreaAsync("蒙德", hit, probe);
             await EnsurePostSwitchReadyAsync(new AreaSwitchResult(0, springboardTick, AreaSwitchKind.IndependentToTeyvat),
                 _delays.CrossMapDirectClickOrLocateReadyAfterClickMs);
 
@@ -116,10 +118,10 @@ internal sealed class AreaSwitchExecutor
             hit = await FindDrawerAreaAsync(areaName, resetSelectedMoonCanon: false);
         }
 
-        _logger.LogDebug(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
+        _detailLogger?.LogDebug(hit.Score is null ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
         // 切回提瓦特后滑块可能晚于抽屉更新。独立读取就绪画面，避免用旧图的档位决定滚轮方向。
         bool returning = switchKind == AreaSwitchKind.IndependentToTeyvat;
-        var (clickDownTick, area) = await ClickDrawerAreaAsync(hit.Rect, hit.Width, hit.Height,
+        var (clickDownTick, area) = await ClickDrawerAreaAsync(areaName, hit, probe,
             isMoonCanon || returning ? null : fixedCenterMap);
 
         if (switchKind == AreaSwitchKind.TeyvatSameMap)
@@ -172,7 +174,7 @@ internal sealed class AreaSwitchExecutor
                 ms => PreciseDelayHelper.DelayAsync(_runtime, ms, _ct), _ct, areaName);
             zoomAfter = confirmed.Zoom;
             result = result with { NeedsPositionCheck = confirmed.NeedsPositionCheck };
-            _logger.LogDebug(
+            _detailLogger?.LogDebug(
                 "[GeminiSwitch] 切回提瓦特复核 old={Old:0.000} zoom={Zoom:0.000} frames={Frames} verify={Verify} elapsed={Ms:0}ms",
                 knownZoomBefore, zoomAfter, confirmed.Frames, confirmed.NeedsPositionCheck,
                 Stopwatch.GetElapsedTime(clickDownTick).TotalMilliseconds);
@@ -191,7 +193,7 @@ internal sealed class AreaSwitchExecutor
             && knownZoomBefore is double prev
             && Math.Abs(prev - zoomAfter) > 0.15)
         {
-            _logger.LogDebug(
+            _detailLogger?.LogDebug(
                 "[GeminiSwitch] 切回提瓦特时缩放从旧图读数 {Prev:0.00} 重置为 {Reset:0.00}",
                 prev, zoomAfter);
         }
@@ -223,7 +225,7 @@ internal sealed class AreaSwitchExecutor
         double? zoom = _measureFrameZoom(frame);
         if (zoom is not (>= 1 and <= 6)) return default;
         var area = BigMapBottomRightAreaReader.TryRead(frame, _cultureInfo, _logger);
-        _logger.LogDebug("[GeminiSwitch] 返回定位帧 map={Map} country={Country} match={Mode} zoom={Zoom:0.000}",
+        _detailLogger?.LogDebug("[GeminiSwitch] 返回定位帧 map={Map} country={Country} match={Mode} zoom={Zoom:0.000}",
             area.MapName, area.Country, area.MatchMode, zoom);
         return (zoom, area);
     }
@@ -294,6 +296,14 @@ internal sealed class AreaSwitchExecutor
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.AreaDrawerOpenInitialDelayMs, _ct);
     }
 
+    private DrawerAreaHit? FindSpringboard(ImageRegion frame)
+    {
+        var match = _switchAssets.MatchInAllCells(frame, "蒙德");
+        return (match?.Rect ?? TryFindAreaByOcr(frame, "蒙德")) is Rect rect
+            ? new DrawerAreaHit(rect, frame.Width, frame.Height, match?.Score, IsSpringboard: true)
+            : null;
+    }
+
     private async Task<DrawerAreaHit> FindDrawerAreaAsync(string areaName, bool resetSelectedMoonCanon)
     {
         long? whiteCloseSeenTick = null;
@@ -310,20 +320,19 @@ internal sealed class AreaSwitchExecutor
                 {
                     if (!match.IsSelected)
                     {
-                        return new DrawerAreaHit(match.Rect, ra.Width, ra.Height);
+                        return new DrawerAreaHit(match.Rect, ra.Width, ra.Height, match.Score);
                     }
 
                     seenSelectedMoonCanon = true;
-                    Rect? springboard = _switchAssets.MatchInAllCells(ra, "蒙德") ?? TryFindAreaByOcr(ra, "蒙德");
-                    if (springboard is not null)
+                    if (FindSpringboard(ra) is { } springboard)
                     {
-                        return new DrawerAreaHit(match.Rect, ra.Width, ra.Height, Springboard: springboard);
+                        return springboard;
                     }
                 }
             }
-            else if (_switchAssets.MatchInAllCells(ra, areaName) is Rect templateHit)
+            else if (_switchAssets.MatchInAllCells(ra, areaName) is { } templateHit)
             {
-                return new DrawerAreaHit(templateHit, ra.Width, ra.Height);
+                return new DrawerAreaHit(templateHit.Rect, ra.Width, ra.Height, templateHit.Score);
             }
 
             using var closeBtn = ra.Find(_assets.MapCloseButtonWhiteRo);
@@ -335,7 +344,7 @@ internal sealed class AreaSwitchExecutor
                 {
                     if (TryFindAreaByOcr(ra, areaName) is Rect ocrHit)
                     {
-                        return new DrawerAreaHit(ocrHit, ra.Width, ra.Height, UsedOcr: true);
+                        return new DrawerAreaHit(ocrHit, ra.Width, ra.Height);
                     }
                 }
             }
@@ -346,9 +355,9 @@ internal sealed class AreaSwitchExecutor
         if (seenSelectedMoonCanon)
         {
             using var raSpringboard = _runtime.CaptureToRectArea();
-            if ((_switchAssets.MatchInAllCells(raSpringboard, "蒙德") ?? TryFindAreaByOcr(raSpringboard, "蒙德")) is Rect finalSpringboard)
+            if (FindSpringboard(raSpringboard) is { } finalSpringboard)
             {
-                return new DrawerAreaHit(finalSpringboard, raSpringboard.Width, raSpringboard.Height, Springboard: finalSpringboard);
+                return finalSpringboard;
             }
 
             throw new RetryException("霜月已选中，但未能在地区列表中找到蒙德以重置地图中心");
@@ -357,27 +366,30 @@ internal sealed class AreaSwitchExecutor
         using var raOcr = _runtime.CaptureToRectArea();
         if (TryFindAreaByOcr(raOcr, areaName) is Rect finalOcrHit)
         {
-            return new DrawerAreaHit(finalOcrHit, raOcr.Width, raOcr.Height, UsedOcr: true);
+            return new DrawerAreaHit(finalOcrHit, raOcr.Width, raOcr.Height);
         }
 
-        _logger.LogWarning("切换区域失败：{Country}", areaName);
         throw new Exception($"切换区域[{areaName}]失败");
     }
 
     private async Task<(long ClickDownTick, BottomRightAreaResult? Area)> ClickDrawerAreaAsync(
-        Rect rect, int width, int height, string? fixedCenterMap = null)
+        string areaName, DrawerAreaHit hit, TeleportProbeSession? probe, string? fixedCenterMap = null)
     {
+        var trace = probe?.BeginDrawerCheck();
         long clickDownTick = await FastInputHelper.FastClickCaptureAsync(
             _runtime,
-            width,
-            height,
-            rect.X + rect.Width / 2.0,
-            rect.Y + rect.Height / 2.0,
+            hit.Width,
+            hit.Height,
+            hit.Rect.X + hit.Rect.Width / 2.0,
+            hit.Rect.Y + hit.Rect.Height / 2.0,
             preDownMs: _delays.ClickPreDownMs,
             holdMs: _delays.ClickHoldMs,
             _ct);
+        trace?.MarkReleased(clickDownTick);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.AreaDrawerCloseInitialDelayMs, _ct);
-        var (closed, area) = await WaitMenuCloseButtonDisappearAsync(_delays.AreaDrawerCloseTimeoutMs, fixedCenterMap);
+        var (closed, area) = await WaitMenuCloseButtonDisappearAsync(_delays.AreaDrawerCloseTimeoutMs, fixedCenterMap, trace);
+        if (!closed)
+            trace?.LogTimeout(areaName, hit.Rect, hit.Width, hit.Height, hit.Score);
         return (ConfirmAreaClick(clickDownTick, closed), area);
     }
 
@@ -443,7 +455,7 @@ internal sealed class AreaSwitchExecutor
 
             if (!hudReady || !areaReady)
             {
-                _logger.LogDebug(
+                _detailLogger?.LogDebug(
                     "[GeminiSwitch] 检测到霜月未稳定就绪（第 {Poll}/{Total} 次, hud={Hud}），等待首次切换长加载动画结束",
                     i + 1, entryConfirmPolls, hudReady);
                 await WaitForMoonCanonAnimationEndAsync(sawHudHidden: !hudReady);
@@ -559,17 +571,21 @@ internal sealed class AreaSwitchExecutor
     }
 
     private async Task<(bool Closed, BottomRightAreaResult? Area)> WaitMenuCloseButtonDisappearAsync(
-        int timeoutMs, string? fixedCenterMap)
+        int timeoutMs, string? fixedCenterMap, TeleportProbeSession.DrawerCheck? trace)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
         while (Environment.TickCount64 < deadline)
         {
             _ct.ThrowIfCancellationRequested();
+            trace?.BeginPoll();
             try
             {
                 using var ra = _runtime.CaptureToRectArea();
                 using var found = ra.Find(_assets.MapCloseButtonWhiteRo);
-                if (GeminiVision.HasPixels(ra) && !found.IsExist())
+                bool valid = GeminiVision.HasPixels(ra);
+                bool white = valid && found.IsExist();
+                trace?.RecordFrame(valid, white, found.MatchScore);
+                if (valid && !white)
                 {
                     return (true, fixedCenterMap is not null && BigMapBottomRightAreaReader.IsSimplifiedChinese(_cultureInfo)
                         ? BigMapBottomRightAreaReader.TryRead(ra, _cultureInfo, _logger)
@@ -578,7 +594,8 @@ internal sealed class AreaSwitchExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                _logger.LogDebug("[GeminiSwitch] 检测地区菜单关闭按钮异常: {Msg}", ex.Message);
+                trace?.RecordError();
+                _detailLogger?.LogDebug("[GeminiSwitch] 检测地区菜单关闭按钮异常: {Msg}", ex.Message);
             }
 
             await PreciseDelayHelper.DelayAsync(_runtime, 15, _ct);

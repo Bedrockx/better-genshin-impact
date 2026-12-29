@@ -58,7 +58,7 @@ internal sealed class FastBigMapOpener(GeminiRuntime runtime, ILogger logger, Ca
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
-            logger.LogDebug(ex, "[GeminiOpen] fastOpen=True 快速开图截图失败");
+            TeleportProbeSession.DetailLogger(logger)?.LogDebug(ex, "[GeminiOpen] fastOpen=True 快速开图截图失败");
             return (false, null);
         }
 
@@ -71,7 +71,7 @@ internal sealed class FastBigMapOpener(GeminiRuntime runtime, ILogger logger, Ca
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
-                logger.LogDebug(ex, "[GeminiOpen] fastOpen=True 快速开图派蒙取色失败");
+                TeleportProbeSession.DetailLogger(logger)?.LogDebug(ex, "[GeminiOpen] fastOpen=True 快速开图派蒙取色失败");
                 return (false, null);
             }
 
@@ -138,7 +138,7 @@ internal sealed class FastBigMapOpener(GeminiRuntime runtime, ILogger logger, Ca
         }
 
         ct.ThrowIfCancellationRequested();
-        logger.LogDebug("[GeminiOpen] fastOpen=True 快速开图等待派蒙消失超时（期间见到派蒙={EverSeen}）", everSeen);
+        TeleportProbeSession.DetailLogger(logger)?.LogDebug("[GeminiOpen] fastOpen=True 快速开图等待派蒙消失超时（期间见到派蒙={EverSeen}）", everSeen);
         return Result.TimedOut;
     }
 

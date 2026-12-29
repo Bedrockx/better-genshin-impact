@@ -41,6 +41,34 @@ public class GeminiTeleportTests
         AssertGeminiDefaults(new GeminiTeleportSettings(tp));
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(20)]
+    [InlineData(60)]
+    [InlineData(100)]
+    public void LegacyIntervalSurvivesHajimiResetAndAppliesToBothModes(int interval)
+    {
+        var options = ConfigService.JsonOptions;
+        var tp = JsonSerializer.Deserialize<TpConfig>(
+            $$$"""{"stepIntervalMilliseconds":{{{interval}}},"gemini":{"recognitionDelayScale":1.6}}""", options)!;
+        tp.UseGeminiTeleport = true;
+        var snapshot = new GeminiTeleportSettings(tp);
+        tp.Gemini.ResetLearning();
+        Assert.Equal(1.6, snapshot.CreateDelayProfile().RecognitionDelayScale);
+        double scale = Math.Clamp(interval / 20d, .2, 3);
+        Assert.Equal(scale, snapshot.CreateDelayProfile().OperationDelayScale);
+        tp.Gemini.Reset();
+        var reset = new GeminiTeleportSettings(tp).CreateDelayProfile();
+        Assert.Equal(1, reset.RecognitionDelayScale);
+        Assert.Equal(scale, reset.OperationDelayScale);
+        tp.UseGeminiTeleport = false;
+        var json = JsonSerializer.SerializeToElement(tp, options);
+        Assert.False(json.TryGetProperty("stepIntervalMilliseconds", out _));
+        var regular = json.Deserialize<TpConfig>(options)!;
+        Assert.Equal(interval, regular.TeleportOperationDelayMilliseconds);
+        Assert.Equal(interval * 5, regular.TeleportOperationDelayPercentage);
+    }
+
     [Fact]
     public void NestedSettingsPersistAndResetWithoutChangingCommonSettings()
     {
@@ -415,7 +443,8 @@ public class GeminiTeleportTests
     {
         var config = new TpConfig { Gemini = { DebugProbeMode = probeEnabled } };
         var logger = new ProbeLogger(debug);
-        var probe = new TeleportProbeSession(logger, "Teyvat", new GeminiTeleportSettings(config).DebugProbeMode);
+        var probe = new TeleportProbeSession(logger, "Teyvat", new GeminiTeleportSettings(config).DebugProbeMode,
+            TeleportProbeSession.DetailLogger(logger) is not null);
         probe.SetPositionInfo("L2_Landmarks");
         probe.CompleteAndLog(success);
 
@@ -423,11 +452,47 @@ public class GeminiTeleportTests
         Assert.Equal(success ? 1 : 0, info.Length);
         if (success)
         {
-            Assert.Contains("L2_Landmarks", info[0].Message);
-            Assert.Contains("ms", info[0].Message);
+            Assert.Equal("传送完成", info[0].Message);
         }
         Assert.Equal(debug && probeEnabled,
             logger.Entries.Any(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("[GeminiProbe]")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SummaryDoesNotRequireDetailedLogging(bool enabled)
+    {
+        var logger = new ProbeLogger(true);
+#if DEBUG
+        Assert.Same(logger, TeleportProbeSession.DetailLogger(logger));
+#else
+        Assert.Null(TeleportProbeSession.DetailLogger(logger));
+#endif
+        Assert.Null(TeleportProbeSession.DetailLogger(new ProbeLogger(false)));
+        var probe = new TeleportProbeSession(logger, "Teyvat", enabled, includeDetails: false);
+        probe.SetPositionInfo("L2_Landmarks");
+        probe.MarkTargetClicked();
+        probe.MarkOptionReady("482", 0, true);
+        probe.MarkConfirmPressed();
+        probe.MarkActionCompleted();
+        probe.RecordCompletion(false, 3, 1, 1300, 1400, 10, 20, false);
+        var calibration = new TeleportCostCalibration();
+        calibration.BeginAttempt(GeminiDelayProfile.Default);
+        calibration.RecordSecondary(610);
+        probe.RecordSamples(calibration);
+        Assert.Null(probe.BeginDrawerCheck());
+        probe.CompleteAndLog(true);
+
+        Assert.Equal(enabled ? 2 : 1, logger.Entries.Count);
+        Assert.Equal((LogLevel.Information, "传送完成"), logger.Entries[0]);
+        if (enabled)
+        {
+            Assert.Equal(LogLevel.Debug, logger.Entries[1].Level);
+            Assert.StartsWith("[GeminiProbe]", logger.Entries[1].Message);
+            Assert.Contains("L2_Landmarks", logger.Entries[1].Message);
+            Assert.Contains("total=", logger.Entries[1].Message);
+        }
     }
 
     [Theory]
@@ -438,7 +503,7 @@ public class GeminiTeleportTests
     public void ConfirmTimingOnlyCountsDeliveredPressesOnTheFinalClick(bool debug, bool enabled, bool transitioned)
     {
         var logger = new ProbeLogger(debug);
-        var probe = new TeleportProbeSession(logger, "Teyvat", enabled);
+        var probe = new TeleportProbeSession(logger, "Teyvat", enabled, includeDetails: true);
         var attempt = new TeleportConfirmExecutor.ConfirmAttempt(probe);
         int sent = 0;
         bool Press(long now) => attempt.TryPress(280, 0, () => 0, () => sent++, () => now);
@@ -461,6 +526,124 @@ public class GeminiTeleportTests
             Assert.Contains("clicks=2 presses=2", entry.Message);
         }
         else Assert.Empty(timings);
+    }
+
+    [Theory]
+    [InlineData("xumi.png", false)]
+    [InlineData("xumib.png", true)]
+    public void DrawerTemplateKeepsLocationScoreAndSelection(string file, bool selected)
+    {
+        var assets = SwitchAreaRegionAssets.Get(AppContext.BaseDirectory, 1920, 1080);
+        using var image = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.All(70)), 0, 0);
+        using var template = GeminiAssetLoader.LoadAssetImage(AppContext.BaseDirectory, "QuickTeleport",
+            Path.Combine("switch", file), 1920, 1080);
+        var expected = new Rect(1596, 278, template.Width, template.Height);
+        using var cell = new Mat(image.SrcMat, expected);
+        template.CopyTo(cell);
+
+        var match = assets.MatchInAllCells(image, "须弥");
+        Assert.NotNull(match);
+        Assert.Equal(expected, match.Value.Rect);
+        Assert.True(match.Value.Score > .99);
+        var withSelection = assets.MatchInAllCellsWithSelection(image, "须弥");
+        Assert.NotNull(withSelection);
+        Assert.Equal(expected, withSelection.Value.Rect);
+        Assert.Equal(selected, withSelection.Value.IsSelected);
+        Assert.True(withSelection.Value.Score > .99);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void DrawerTimeoutSeparatesMissingFramesFromWhiteCloseHits(bool debug, bool enabled)
+    {
+        var logger = new ProbeLogger(debug);
+        var probe = new TeleportProbeSession(logger, "Teyvat", enabled, includeDetails: true);
+        var trace = probe.BeginDrawerCheck();
+        if (!debug || !enabled)
+        {
+            Assert.Null(trace);
+            return;
+        }
+
+        Assert.NotNull(trace);
+        trace.MarkReleased(System.Diagnostics.Stopwatch.GetTimestamp());
+        trace.BeginPoll();
+        trace.RecordFrame(true, true, .92);
+        trace.BeginPoll();
+        trace.RecordFrame(false, false, null);
+        trace.BeginPoll();
+        trace.RecordFrame(true, true, .86);
+        trace.BeginPoll();
+        trace.RecordError();
+        trace.LogTimeout("须弥", new Rect(1596, 278, 60, 30), 1920, 1080, .97);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Debug, entry.Level);
+        Assert.Contains("hit=(1596,278,60,30) source=template", entry.Message);
+        Assert.Contains("polls=4 valid=2 white=2 empty=1 errors=1 last=error", entry.Message);
+        Assert.Contains("lastWhiteScore=0.860", entry.Message);
+    }
+
+    [Fact]
+    public void DrawerOcrDoesNotInventAScoreOrCountAnAreaReadErrorAsANewPoll()
+    {
+        var logger = new ProbeLogger(true);
+        var trace = new TeleportProbeSession(logger, "Teyvat", true, includeDetails: true).BeginDrawerCheck();
+        Assert.NotNull(trace);
+        trace.MarkReleased(System.Diagnostics.Stopwatch.GetTimestamp());
+        trace.BeginPoll();
+        trace.RecordFrame(true, false, null);
+        trace.RecordError();
+        trace.LogTimeout("蒙德", new Rect(1596, 278, 60, 30), 1920, 1080, null);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Contains("source=ocr score=(null)", entry.Message);
+        Assert.Contains("polls=1 valid=1 white=0 empty=0 errors=1 last=error", entry.Message);
+    }
+
+    [Theory]
+    [InlineData(true, true, false, 1, false, true, true, null)]
+    [InlineData(true, true, false, 0, false, false, true, null)]
+    [InlineData(true, true, false, 0, false, true, true, 596.80)]
+    [InlineData(true, true, true, 0, false, true, true, 630.06)]
+    [InlineData(true, true, true, 0, false, true, false, null)]
+    [InlineData(true, true, false, 1, true, true, true, null)]
+    [InlineData(true, false, false, 0, false, true, true, 596.80)]
+    [InlineData(false, true, true, 1, false, true, true, null)]
+    public void OptionProbeSeparatesPlanningAndTimingFromRecordedSamples(
+        bool debug, bool enabled, bool planned, int reselects, bool retryPoint, bool fastFirstScan, bool success, double? sampleMs)
+    {
+        var logger = new ProbeLogger(debug);
+        var probe = new TeleportProbeSession(logger, "Teyvat", enabled, includeDetails: true);
+        var choice = new PlanCandidate(RouteStrategyKind.DirectClick, planned ? 595 : 0,
+            0, 0, null, null, 2.46, "直点", planned);
+        probe.SetPlanningInfo(new PlannedRoute(choice, [choice]));
+        var attempt = new TeleportConfirmExecutor.ConfirmAttempt(probe);
+        probe.MarkTargetClicked();
+        attempt.MarkOptionReady("482", reselects, fastFirstScan);
+        if (retryPoint) probe.MarkTargetClicked();
+        // 传入已准入的样本，核对观察日志不会改写实际采样或报价。
+        var calibration = new TeleportCostCalibration();
+        calibration.BeginAttempt(GeminiDelayProfile.Default);
+        if (sampleMs is double sample) calibration.RecordSecondary(sample);
+        probe.RecordSamples(calibration);
+        probe.CompleteAndLog(success);
+
+        var options = logger.Entries.Where(x => x.Message.Contains("[GeminiOption]"));
+        if (debug && enabled && !retryPoint)
+        {
+            var entry = Assert.Single(options);
+            Assert.Equal(LogLevel.Debug, entry.Level);
+            Assert.Contains($"id=482 planned={planned} fastFirstScan={fastFirstScan} reselects={reselects}", entry.Message);
+            Assert.Contains($"ok={success}", entry.Message);
+            Assert.Contains(logger.Entries, x => x.Message.Contains($"est={choice.EstimatedMs:0}ms"));
+        }
+        else Assert.Empty(options);
+
+        var costs = logger.Entries.Where(x => x.Message.Contains("[GeminiCosts]"));
+        if (debug && enabled && sampleMs is double ms)
+            Assert.Contains(FormattableString.Invariant($"normalizedMs=Secondary={ms:0.00} "), Assert.Single(costs).Message);
+        else Assert.Empty(costs);
     }
 
     private sealed class ProbeLogger(bool debug) : ILogger
@@ -509,7 +692,7 @@ public class GeminiTeleportTests
         Assert.Equal(258.42, click.ClickX1080, 4);
         Assert.Equal(306.14, click.ClickY1080, 4);
         Assert.Equal(legacy, config.MapScaleFactor);
-        Assert.Equal(1.5, settings.OperationDelayScale);
+        Assert.Equal(1.5, settings.CreateDelayProfile().OperationDelayScale);
     }
 
     [Fact]
