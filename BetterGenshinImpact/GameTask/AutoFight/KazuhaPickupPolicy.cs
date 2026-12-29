@@ -75,24 +75,10 @@ internal static class KazuhaPickupPolicy
         return sum >= 32 * 60 && hits >= 22;
     }
 
-    // 使用截图调用的单调时刻，单位微秒。判定截止点还要计入图像返回及识别耗时。
-    internal sealed class Before
-    {
-        private Sample? _last;
-        internal bool Feed(Sample s)
-        {
-            if (s.Signal != Signal.Ready || s.Returned < s.Taken || s.Returned - s.Taken > 180_000)
-            {
-                _last = null;
-                return false;
-            }
-            var prev = _last;
-            _last = s;
-            return prev is { } p && s.Fingerprint != p.Fingerprint && s.Taken >= p.Returned &&
-                s.Taken - p.Taken is >= 60_000 and <= 260_000;
-        }
-    }
+    internal static bool IsReadyToPress(string name, float score) =>
+        name == "S Kazuha 01 nocd" && score >= .9f;
 
+    // 使用截图调用的单调时刻，单位微秒。判定截止点还要计入图像返回及识别耗时。
     internal sealed class After
     {
         private readonly long _released;

@@ -7,7 +7,6 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
-using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Assets;
 using BetterGenshinImpact.GameTask.Runtime;
@@ -19,7 +18,7 @@ using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoFight;
 
-/// <summary>两种战斗策略在切换万叶、等待技能冷却后共用的战后动作，每次拾取独立计时。</summary>
+/// <summary>两种战斗策略切换万叶后共用的战后动作，每次拾取独立计时。</summary>
 internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
 {
     private readonly IInputBackend _backend = InputHub.Backend;
@@ -42,7 +41,7 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
                !_runtime.Window.IsMinimized && (!_runtime.Window.RequiresForeground || _runtime.Window.IsForeground);
     }
 
-    // 通用截图的空帧重试会等待解除暂停和恢复焦点。这里每次只取一帧，失败就放弃本次动作。
+    // 通用截图的空帧重试会等待解除暂停和恢复焦点。这里只取一帧，由调用方决定是否再采样。
     internal static CaptureContent? CaptureOnce(IGameCapture? source, Func<bool> allowed, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -76,7 +75,104 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
         }
     }
 
-    private Sample? Inspect(bool before = false)
+    internal enum ReadyCheck { Wait, Ready, OtherAvatar, Stop }
+
+    private ReadyCheck CheckSkillReady(AvatarActiveCheckContext? context)
+    {
+        try
+        {
+            using var content = CaptureOnce(_runtime?.Capture, Allowed, ct);
+            if (content == null) return ReadyCheck.Wait;
+            var frame = content.CaptureRectArea;
+            var (name, score) = Avatar.PeekKazuhaSkill(frame, 0);
+            if (IsReadyToPress(name, score)) return ReadyCheck.Ready;
+
+            // 仅未就绪时借同一帧判断是否需要切回万叶。冷却或出战角色不明时继续等。
+            if (context == null || name == "S Kazuha 01 cd") return ReadyCheck.Wait;
+            var active = picker.CombatScenes.GetActiveAvatarIndex(frame, context);
+            return active > 0 && active != picker.Index ? ReadyCheck.OtherAvatar : ReadyCheck.Wait;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or RetryException or NormalEndException or RetryNoCountException))
+        {
+            Logger.LogWarning(ex, "万叶拾取识别异常，停止本次动作");
+            return ReadyCheck.Stop;
+        }
+    }
+
+    private bool CanPrepare() => Allowed() && !_backend.Foreground.IsKeyDown(_key.ToVK());
+
+    private bool Reselect()
+    {
+        var key = picker.Index switch
+        {
+            1 => GIActions.SwitchMember1.ToActionKey(),
+            2 => GIActions.SwitchMember2.ToActionKey(),
+            3 => GIActions.SwitchMember3.ToActionKey(),
+            4 => GIActions.SwitchMember4.ToActionKey(),
+            5 => GIActions.SwitchMember5.ToActionKey(),
+            _ => KeyId.None
+        };
+        if (key is KeyId.None or KeyId.Unknown || key == _key) return false;
+        var channel = _backend.Foreground;
+        var vk = key.ToVK();
+        if (channel.IsKeyDown(vk) || !CanPrepare()) return false;
+        channel.Keyboard.KeyPress(vk);
+        return true;
+    }
+
+    // 记录的 CD 和两轮图标观察合计最多 10 秒。就绪后停表，按键和松后复核不计入等待。
+    internal sealed class ReadyWait
+    {
+        private const int TotalWaitMs = 10_000;
+        private readonly Stopwatch _waiting = Stopwatch.StartNew();
+        private bool _reselected;
+
+        internal static int CooldownDelayMs(double seconds) =>
+            seconds > 0 ? (int)Math.Min(TotalWaitMs, Math.Ceiling((seconds + .2) * 1000)) : 0;
+
+        internal static long IconDeadlineMs(long elapsedMs) => Math.Min(TotalWaitMs, elapsedMs + 3000);
+
+        internal async Task WaitCooldownAsync(int delayMs, CancellationToken token)
+        {
+            long left;
+            while ((left = delayMs - _waiting.ElapsedMilliseconds) > 0)
+                await Task.Delay((int)left, token);
+        }
+
+        internal async Task<bool> WaitAsync(Func<AvatarActiveCheckContext?, ReadyCheck> read,
+            Func<bool> canPrepare, Func<bool> reselect, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            _waiting.Start();
+            var deadline = IconDeadlineMs(_waiting.ElapsedMilliseconds);
+            AvatarActiveCheckContext? context = null;
+            for (var i = 1; _waiting.ElapsedMilliseconds < deadline; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                // 给切人动画留出时间，复用两次出战识别的上下文，不额外截图。
+                var checkAvatar = !_reselected && i is 3 or 6;
+                var check = read(checkAvatar ? context ??= new AvatarActiveCheckContext() : null);
+                token.ThrowIfCancellationRequested();
+                if (check == ReadyCheck.Stop || !canPrepare()) return false;
+                if (_waiting.ElapsedMilliseconds >= deadline) break;
+                if (check == ReadyCheck.Ready)
+                {
+                    _waiting.Stop();
+                    return true;
+                }
+                if (checkAvatar && check == ReadyCheck.OtherAvatar)
+                {
+                    if (!reselect()) return false;
+                    _reselected = true;
+                }
+                var left = deadline - _waiting.ElapsedMilliseconds;
+                if (left > 0) await Task.Delay((int)Math.Min(75, left), token);
+            }
+            return false;
+        }
+    }
+
+    private Sample? Inspect()
     {
         try
         {
@@ -94,7 +190,6 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
             var right = space || ground.Score <= .7f || !ground.Name.StartsWith("S Kazuha 01 ", StringComparison.Ordinal)
                 ? Avatar.PeekKazuhaSkill(frame, (int)(120 * size.AssetScale)) : (Name: "", Score: 0f);
             var mark = Classify(ground.Name, ground.Score, space, right.Name, right.Score, HasRing(hud));
-            if (before && mark == Signal.Ready && !Bv.IsInMainUi(frame)) mark = Signal.Unknown;
             return new Sample(mark, signature, taken, Now);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or RetryException or NormalEndException or RetryNoCountException))
@@ -102,27 +197,6 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
             Logger.LogWarning(ex, "万叶拾取识别异常，停止本次动作");
             return null;
         }
-    }
-
-    private async Task<bool> WaitReadyAsync()
-    {
-        var gate = new Before();
-        var deadline = Now + 1_200_000;
-        var channel = _backend.Foreground;
-        for (var i = 0; i < 12 && Now < deadline; i++)
-        {
-            if (!Allowed() || Inspect(before: true) is not { } s || !Allowed()) return false;
-            if (gate.Feed(s) && Now <= deadline && Now - s.Taken <= 180_000)
-            {
-                if (channel.IsKeyDown(_key.ToVK())) return false;
-                channel.Mouse.LeftButtonUp();
-                await Task.Delay(10, ct);
-                return !channel.IsKeyDown(_key.ToVK()) && Allowed() && Now - s.Taken <= 180_000;
-            }
-            if (s.Signal is Signal.Air or Signal.Conflict) return false;
-            await Task.Delay(75, ct);
-        }
-        return false;
     }
 
     // 按住期间不能进入会等待恢复前台或解除暂停的通用延迟。始终在原通道上抬起原键。
@@ -204,15 +278,28 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
 
     internal async Task RunAsync()
     {
+        var ready = new ReadyWait();
+        var cooldownMs = ReadyWait.CooldownDelayMs(picker.GetSkillCdSeconds());
+        if (cooldownMs > 0)
+        {
+            Logger.LogInformation("{Name}的E技能CD未结束，等待{Seconds}秒", picker.Name, Math.Round(cooldownMs / 1000d, 2));
+            await ready.WaitCooldownAsync(cooldownMs, ct);
+        }
+
         for (var ordinal = 1; ordinal <= 2; ordinal++)
         {
-            if (!await WaitReadyAsync() || !Allowed())
+            if (!await ready.WaitAsync(CheckSkillReady, CanPrepare, Reselect, ct) || !Allowed())
             {
-                Logger.LogInformation("万叶拾取未确认连续就绪或执行环境已变化，跳过第 {Round} 次长 E", ordinal);
+                Logger.LogInformation("万叶拾取未确认技能就绪或执行环境已变化，跳过第 {Round} 次长 E", ordinal);
                 return;
             }
 
-            var keyboard = _backend.Foreground.Keyboard;
+            var channel = _backend.Foreground;
+            channel.Mouse.LeftButtonUp();
+            await Task.Delay(30, ct);
+            if (!CanPrepare()) return;
+
+            var keyboard = channel.Keyboard;
             var vk = _key.ToVK();
             var start = Now;
             if (!await HoldAsync(() =>
@@ -236,7 +323,7 @@ internal sealed class KazuhaPickup(Avatar picker, CancellationToken ct)
                 return;
             }
 
-            // 松开后已观察至少 500ms，再用完整技能读取确认。下一轮必须重新取得两张就绪画面。
+            // 松开后已观察至少 500ms，再用完整技能读取确认。下一轮按键前仍需等到就绪。
             var verified = ReadFinal();
             if (!MayRepeat(ordinal, decision, Allowed(), verified)) return;
             Logger.LogInformation("万叶长 E 释放后仍就绪，准备重试一次");

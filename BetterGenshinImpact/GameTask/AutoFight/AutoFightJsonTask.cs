@@ -737,7 +737,6 @@ public class AutoFightJsonTask : ISoloTask
                         if (picker.TrySwitch(10))
                         {
                             await Delay(100, _ct);
-                            await picker.WaitSkillCd(_ct);
                             await new KazuhaPickup(picker, _ct).RunAsync();
                         }
                     }

@@ -714,8 +714,6 @@ public class AutoFightTask : ISoloTask
                         if (picker.TrySwitch(10))
                         {
                             await Delay(100, ct);
-                            // 等待元素战技 CD 就绪
-                            await picker.WaitSkillCd(ct);
                             await new KazuhaPickup(picker, ct).RunAsync();
                         }
                     }

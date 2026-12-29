@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask;
@@ -6,6 +7,7 @@ using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.Model.Assets;
 using Fischless.GameCapture;
 using OpenCvSharp;
+using ReadyCheck = BetterGenshinImpact.GameTask.AutoFight.KazuhaPickup.ReadyCheck;
 using static BetterGenshinImpact.GameTask.AutoFight.KazuhaPickupPolicy;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoFightTests;
@@ -50,19 +52,127 @@ public class KazuhaPickupTests
     private static Sample Frame(int ms, Signal signal = Signal.Ready, int? id = null, int cost = 4) =>
         new(signal, id ?? ms, ms * 1000L, (ms + cost) * 1000L);
 
-    [Fact]
-    public void BeforeRequiresTwoDistinctFreshReadyFrames()
+    [Theory]
+    [InlineData(ReadyIcon, .90f, true)]
+    [InlineData(ReadyIcon, .99f, true)]
+    [InlineData(ReadyIcon, .8999f, false)]
+    [InlineData(CdIcon, .99f, false)]
+    [InlineData("S Kazuha 02 nocd", .99f, false)]
+    [InlineData("S Venti 01 nocd", .99f, false)]
+    [InlineData("", 0f, false)]
+    public void OneReadyIconAtThresholdIsEnoughToPress(string name, float score, bool expected)
     {
-        var gate = new Before();
-        Assert.False(gate.Feed(Frame(1)));
-        Assert.False(gate.Feed(Frame(81, id: 1)));
-        Assert.False(gate.Feed(Frame(161, cost: 201)));
-        Assert.False(gate.Feed(Frame(380)));
-        Assert.False(gate.Feed(Frame(460, Signal.Unknown)));
-        Assert.False(gate.Feed(Frame(540)));
-        Assert.False(gate.Feed(Frame(850)));
-        Assert.False(gate.Feed(Frame(902)));
-        Assert.True(gate.Feed(Frame(980)));
+        Assert.Equal(expected, IsReadyToPress(name, score));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 3000)]
+    [InlineData(2.5, 2700, 3000)]
+    [InlineData(6.8, 7000, 3000)]
+    [InlineData(8.8, 9000, 1000)]
+    [InlineData(9.8, 10000, 0)]
+    [InlineData(12, 10000, 0)]
+    public void CooldownAndIconWaitShareTenSeconds(double seconds, int cooldownMs, int iconMs)
+    {
+        var waited = KazuhaPickup.ReadyWait.CooldownDelayMs(seconds);
+        Assert.Equal(cooldownMs, waited);
+        Assert.Equal(iconMs, KazuhaPickup.ReadyWait.IconDeadlineMs(waited) - waited);
+    }
+
+    [Fact]
+    public async Task CancelDuringRecordedCooldownEndsTheWait()
+    {
+        using var source = new CancellationTokenSource();
+        var ready = new KazuhaPickup.ReadyWait();
+        var pending = ready.WaitCooldownAsync(9000, source.Token);
+        source.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task FirstReadyFrameEndsTheWait(int readyAt)
+    {
+        var frames = 0;
+        var ready = new KazuhaPickup.ReadyWait();
+        Assert.True(await ready.WaitAsync(context =>
+        {
+            Assert.Null(context);
+            var score = ++frames == readyAt ? .90f : .89f;
+            return IsReadyToPress(ReadyIcon, score) ? ReadyCheck.Ready : ReadyCheck.Wait;
+        }, () => true, () => throw new InvalidOperationException(), default));
+        Assert.Equal(readyAt, frames);
+    }
+
+    [Fact]
+    public async Task CooldownWithTwoAndAHalfSecondsLeftCanFinishInTheWindow()
+    {
+        var ready = new KazuhaPickup.ReadyWait();
+        var elapsed = Stopwatch.StartNew();
+        Assert.True(await ready.WaitAsync(_ =>
+        {
+            var name = elapsed.ElapsedMilliseconds < 2500 ? CdIcon : ReadyIcon;
+            return IsReadyToPress(name, .90f) ? ReadyCheck.Ready : ReadyCheck.Wait;
+        }, () => true, () => throw new InvalidOperationException(), default));
+    }
+
+    [Fact]
+    public async Task ReselectOnceThenReadANewFrameEvenWhenRetrying()
+    {
+        var ready = new KazuhaPickup.ReadyWait();
+        var frames = 0;
+        var switchedAt = 0;
+        Assert.True(await ready.WaitAsync(context =>
+        {
+            frames++;
+            if (context != null) return ReadyCheck.OtherAvatar;
+            return switchedAt > 0 ? ReadyCheck.Ready : ReadyCheck.Wait;
+        }, () => true, () =>
+        {
+            switchedAt = frames;
+            return true;
+        }, default));
+        Assert.Equal(3, switchedAt);
+        Assert.Equal(switchedAt + 1, frames);
+
+        // 重试也要等新画面，持续未就绪时退出，不再切人。
+        var elapsed = Stopwatch.StartNew();
+        Assert.False(await ready.WaitAsync(context =>
+        {
+            Assert.Null(context);
+            return ReadyCheck.Wait;
+        }, () => true, () => throw new InvalidOperationException(), default));
+        Assert.True(elapsed.ElapsedMilliseconds >= 3000);
+    }
+
+    [Fact]
+    public async Task InterruptedReadCannotAllowSkillOrReselect()
+    {
+        var ready = new KazuhaPickup.ReadyWait();
+        var context = new RunnerContext();
+        var version = context.PauseVersion;
+        Assert.False(await ready.WaitAsync(check =>
+        {
+            if (check == null) return ReadyCheck.Wait;
+            context.IsSuspend = true;
+            context.IsSuspend = false;
+            return ReadyCheck.OtherAvatar;
+        }, () => context.PauseVersion == version, () => throw new InvalidOperationException(), default));
+
+        var held = false;
+        Assert.False(await ready.WaitAsync(_ =>
+        {
+            held = true;
+            return ReadyCheck.Ready;
+        }, () => !held, () => throw new InvalidOperationException(), default));
+
+        using var source = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ready.WaitAsync(_ =>
+        {
+            source.Cancel();
+            return ReadyCheck.Ready;
+        }, () => true, () => throw new InvalidOperationException(), source.Token));
     }
 
     private static Decision Decide(params Sample[] frames)
