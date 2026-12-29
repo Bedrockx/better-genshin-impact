@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -25,7 +24,11 @@ public static class AutoPickRecordStore
     private const int MaxRecords = 100;
 
     /// <summary>线程安全队列：拾取记录（时间戳 + 物品名），拾取循环线程写入、JS 请求线程读出。</summary>
-    private static readonly ConcurrentQueue<PickRecord> Records = new();
+    private static readonly Queue<PickRecord> Records = new(MaxRecords);
+
+    // 满包提示可能迟于脚本读取。两队列在同一把锁下更新，保留相同记录的引用，各自独立清空。
+    private static readonly Queue<PickRecord> Recent = new(MaxRecords);
+    private static DateTime _lastInteraction;
 
     /// <summary>单条拾取记录（Name 为背包名/获得物品名，JS 侧 r.Name 显示此值；InteractName 为交互列表显示名）。</summary>
     public sealed record PickRecord(DateTime Time, string Name, string InteractName);
@@ -35,28 +38,53 @@ public static class AutoPickRecordStore
     /// <param name="interactName">交互名（交互列表显示名，黑名单按此匹配）</param>
     public static void Record(string bagName, string interactName)
     {
-        Records.Enqueue(new PickRecord(DateTime.Now, bagName, interactName));
-        while (Records.Count > MaxRecords && Records.TryDequeue(out _))
+        lock (Recent)
         {
+            var record = new PickRecord(DateTime.Now, bagName, interactName);
+            if (Records.Count == MaxRecords) Records.Dequeue();
+            if (Recent.Count == MaxRecords) Recent.Dequeue();
+            Records.Enqueue(record);
+            Recent.Enqueue(record);
+            _lastInteraction = record.Time;
         }
     }
 
-    /// <summary>获取最近 window 内的拾取记录（不消费队列，线程安全），供满背包自动加入黑名单匹配使用。</summary>
-    public static PickRecord[] PeekRecent(TimeSpan window)
+    internal static bool HasRecent(TimeSpan window)
     {
-        var cutoff = DateTime.Now - window;
-        return Records.Where(r => r.Time >= cutoff).ToArray();
+        lock (Recent)
+        {
+            return Recent.Count > 0 && _lastInteraction >= DateTime.Now - window;
+        }
+    }
+
+    internal static void ClearRecent()
+    {
+        lock (Recent) Recent.Clear();
+    }
+
+    /// <summary>获取最近 window 内的交互记录，不消费脚本队列。</summary>
+    public static PickRecord[] PeekRecent(TimeSpan window) => PeekRecent(window, out _);
+
+    internal static PickRecord[] PeekRecent(TimeSpan window, out int consumed)
+    {
+        lock (Recent)
+        {
+            var cutoff = DateTime.Now - window;
+            var recent = Recent.Where(r => r.Time >= cutoff).ToArray();
+            // 两队列按同一顺序追加，脚本未取的记录总在末尾。切项目只清 Recent，不能影响脚本读取。
+            consumed = Math.Max(0, recent.Length - Records.Count);
+            return recent;
+        }
     }
 
     /// <summary>取出全部记录并清空（线程安全），JS 侧通过 dispatcher.getPickRecords() 调用。</summary>
     public static PickRecord[] Drain()
     {
-        var list = new List<PickRecord>(Records.Count);
-        while (Records.TryDequeue(out var record))
+        lock (Recent)
         {
-            list.Add(record);
+            var records = Records.ToArray();
+            Records.Clear();
+            return records;
         }
-
-        return list.ToArray();
     }
 }

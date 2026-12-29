@@ -184,6 +184,7 @@ public sealed class MojangPickLoop
 
     internal void ResetObservation()
     {
+        if (_scope.Owner != null) AutoPickRecordStore.ClearRecent();
         _scope = default;
         _learning.Reset();
         _skipConfirm = false;
@@ -254,6 +255,8 @@ public sealed class MojangPickLoop
         }
 
         _lastBagFullCheckMs = Environment.TickCount64;
+        var window = TimeSpan.FromSeconds(5);
+        if (!AutoPickRecordStore.HasRecent(window)) return;
 
         var region = content.CaptureRectArea;
         var itemFullRo = RecognitionAssets.Get("AutoPick", "ItemFull", region);
@@ -276,8 +279,9 @@ public sealed class MojangPickLoop
             return;
         }
 
-        var names = MojangMatch.Instance.FindInteractNamesForBagFull(ocrText,
-            AutoPickRecordStore.PeekRecent(TimeSpan.FromSeconds(5)));
+        if (!CanContinue()) return;
+        var recent = AutoPickRecordStore.PeekRecent(window, out int consumed);
+        var names = MojangMatch.Instance.FindInteractNamesForBagFull(ocrText, recent, consumed);
         if (names.Count == 0)
         {
             return;

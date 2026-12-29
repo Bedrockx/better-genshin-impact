@@ -184,6 +184,9 @@ public sealed class MojangMatch
     /// 匹配度低于 <see cref="BagFullMinMatchRatio"/> 时视为未匹配，返回空。
     /// </summary>
     public IReadOnlyList<string> FindInteractNamesForBagFull(string text, IReadOnlyList<AutoPickRecordStore.PickRecord> recent)
+        => FindInteractNamesForBagFull(text, recent, 0);
+
+    internal IReadOnlyList<string> FindInteractNamesForBagFull(string text, IReadOnlyList<AutoPickRecordStore.PickRecord> recent, int consumed)
     {
         if (string.IsNullOrWhiteSpace(text) || recent.Count == 0)
         {
@@ -196,30 +199,68 @@ public sealed class MojangMatch
             return [];
         }
 
-        // 满背包提示显示的是背包名，OCR 可能有噪音：在最近交互记录（背包名）中取匹配度最高者
+        // 满包会写入全局名单。短名必须完整命中，长名仍允许 OCR 噪音，最高分有歧义时不写入。
         var bestBagName = string.Empty;
         var bestInteractName = string.Empty;
         var bestRatio = 0.0;
-        foreach (var r in recent)
+        var ambiguous = false;
+        for (var i = 0; i < recent.Count; i++)
         {
+            var r = recent[i];
             var bagName = KeepChinese(r.Name);
-            if (bagName.Length == 0)
+            if (bagName.Length < 2)
             {
                 continue;
             }
 
-            var ratio = MatchRatio(bagName, pureText);
+            // 脚本已取走的旧记录只能凭完整名字补回，不能靠几个相同的字压过之后的新记录。
+            var ratio = pureText.Contains(bagName, StringComparison.Ordinal)
+                ? 1.0
+                : i < consumed || bagName.Length == 2 ? 0.0 : MatchRatio(bagName, pureText);
             if (ratio > bestRatio + 1e-9)
             {
                 bestRatio = ratio;
                 bestBagName = r.Name;
                 bestInteractName = r.InteractName;
+                ambiguous = false;
+            }
+            else if (Math.Abs(ratio - bestRatio) <= 1e-9 && r.Name != bestBagName)
+            {
+                ambiguous = true;
             }
         }
 
-        if (bestRatio < BagFullMinMatchRatio)
+        if (ambiguous || bestRatio < BagFullMinMatchRatio)
         {
             return [];
+        }
+
+        // 只有确有满包提示且已有候选时才核对其他已知背包名。相似前缀不能单独决定全局黑名单。
+        var selected = KeepChinese(bestBagName);
+        if (bestRatio < 1 && !MatchesWithOneOcrError(selected, pureText)) return [];
+        // 「史莱姆清液」可能是「史莱姆凝液」错一字。近期出现的长名能解释提示时，不写入短名。
+        if (bestRatio == 1 && recent.Count > 1)
+        {
+            foreach (var record in recent)
+            {
+                var other = KeepChinese(record.Name);
+                if (other.Length == selected.Length + 1 && MatchesWithOneOcrError(other, pureText)) return [];
+            }
+        }
+        foreach (var template in _templatesByName.Values)
+        {
+            var known = KeepChinese(string.IsNullOrEmpty(template.ItemName) ? template.Name : template.ItemName);
+            if (known.Length < 2 || known == selected) continue;
+            if (pureText.Contains(known, StringComparison.Ordinal)
+                && (bestRatio < 1 || !selected.Contains(known, StringComparison.Ordinal)))
+            {
+                return [];
+            }
+
+            // 完整名字只排查能解释更多文字的长名。若只见过「铁块」，不能仅因库里有「白铁块」就拒绝它。
+            if (bestRatio == 1 && (known.Length <= selected.Length
+                || known.Length == selected.Length + 1 && known.Contains(selected, StringComparison.Ordinal))) continue;
+            if (MatchesWithOneOcrError(known, pureText)) return [];
         }
 
         // 背包名与交互名可能不一致（如 背包名"螃蟹" 对应 交互名"黄金蟹/将军蟹/…"）：
@@ -259,7 +300,24 @@ public sealed class MojangMatch
             return string.Empty;
         }
 
+        if (s.AsSpan().IndexOfAnyExceptInRange('\u4e00', '\u9fff') < 0) return s;
         return new string(s.Where(c => c >= '\u4e00' && c <= '\u9fff').ToArray());
+    }
+
+    // 提示可带前后缀。在首个不相同的位置分别试一次漏字、错字，其余部分须全部相同。
+    internal static bool MatchesWithOneOcrError(ReadOnlySpan<char> name, ReadOnlySpan<char> text)
+    {
+        if (name.Length < 3) return false;
+        for (var i = 0; i <= text.Length - name.Length + 1; i++)
+        {
+            var window = text[i..];
+            var prefix = name.CommonPrefixLength(window);
+            if (prefix >= name.Length - 1) return true;
+            var rest = name[(prefix + 1)..];
+            if (window[prefix..].StartsWith(rest) || window[(prefix + 1)..].StartsWith(rest)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>子串匹配比例：part 在 text 中滑动，取任意窗口内最长连续匹配字符数 / part 长度。</summary>
