@@ -842,7 +842,8 @@ public sealed class MojangPickLoop
     {
         try
         {
-            var threshold = TaskContext.Instance().Config.AutoPickConfig.MojangMatchThreshold;
+            var threshold = MojangMatch.EffectiveThreshold(TaskContext.Instance().Config.AutoPickConfig.MojangMatchThreshold);
+            if (double.IsPositiveInfinity(threshold)) return;
             for (var i = 0; i < rois.Count; i++)
             {
                 for (var j = i + 1; j < rois.Count; j++)
@@ -866,7 +867,7 @@ public sealed class MojangPickLoop
 
             var colorIndex = MojangMatch.Instance.GetColorIndex(roi);
             var colorDir = Path.Combine(ScreenshotRootDir, ColorNames[colorIndex]);
-            if (MojangMatch.Instance.FindDuplicate(roi, colorDir, TaskContext.Instance().Config.AutoPickConfig.MojangMatchThreshold))
+            if (MojangMatch.Instance.FindDuplicate(roi, colorDir, threshold))
             {
                 return;
             }

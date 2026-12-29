@@ -41,7 +41,11 @@ public sealed class MojangMatch
     private const int VoteMinV = 166;
 
     /// <summary>NCC 匹配度下限（读配置）</summary>
-    private static double MinScore => TaskContext.Instance().Config.AutoPickConfig.MojangMatchThreshold;
+    private static double MinScore => EffectiveThreshold(TaskContext.Instance().Config.AutoPickConfig.MojangMatchThreshold);
+
+    // 文本框或旧配置可能传入 0、负数或非有限值。无效时不让任何分数过线，也不覆写用户原值。
+    internal static double EffectiveThreshold(double threshold)
+        => threshold is > 0 and <= 1 ? threshold : double.PositiveInfinity;
 
     /// <summary>满背包自动黑名单：OCR 文本与最近交互背包名匹配度的下限，低于则视为未匹配。</summary>
     private const double BagFullMinMatchRatio = 0.5;
@@ -489,7 +493,9 @@ public sealed class MojangMatch
     {
         var rect = GetTextRegion(fKeyRegion, scale);
 
-        if (rect.X < 0 || rect.Y < 0 || rect.X + rect.Width > srcMat.Width || rect.Y + rect.Height > srcMat.Height)
+        var minScore = MinScore;
+        if (double.IsPositiveInfinity(minScore) || rect.X < 0 || rect.Y < 0
+            || rect.X + rect.Width > srcMat.Width || rect.Y + rect.Height > srcMat.Height)
         {
             ClearUnknownRois();
             return null;
@@ -550,7 +556,7 @@ public sealed class MojangMatch
                     }
                 }
 
-                if (lenBestScore > MinScore)
+                if (lenBestScore > minScore)
                 {
                     break;
                 }
@@ -587,7 +593,7 @@ public sealed class MojangMatch
                     }
                 }
 
-                if (lenBestScore > MinScore)
+                if (lenBestScore > minScore)
                 {
                     break;
                 }
@@ -597,7 +603,7 @@ public sealed class MojangMatch
         if (isSeed)
         {
             MatchSeed();
-            if (bestScore < MinScore)
+            if (bestScore < minScore)
             {
                 MatchNormal(); // 种子模式未达标时回退正常匹配，避免「误判导致正常物品漏识别
             }
@@ -609,7 +615,7 @@ public sealed class MojangMatch
 
         var nccMs = Stopwatch.GetElapsedTime(nccStart).TotalMilliseconds;
 
-        if (best is null || bestScore < MinScore)
+        if (best is null || bestScore < minScore)
         {
             if (TaskContext.Instance().Config.AutoPickConfig.TestModeEnabled
                 || TaskContext.Instance().Config.AutoPickConfig.PickLogLevel >= 2)
