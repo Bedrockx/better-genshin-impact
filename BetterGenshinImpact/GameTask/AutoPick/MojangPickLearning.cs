@@ -63,6 +63,8 @@ internal sealed class MojangPickLearning
     private const int Tolerance = 3;
     private const int MaxResponseMs = 450;
     private const int MaxObservationGap = 120;
+    // 原默认等待 96 ms 时，第一张自然帧最迟在 120 ms 内可用，留出相同的 24 ms 调度余量。
+    private const int FirstFrameAllowanceMs = 24;
 
     // 使用同一单调时钟记录采集、按键返回和滚动，避免系统节拍舍入影响学习窗口。
     internal static long NowMs => Stopwatch.GetElapsedTime(0).Ticks / TimeSpan.TicksPerMillisecond;
@@ -526,9 +528,14 @@ internal sealed class MojangPickLearning
         }
 
         _press = null;
-        // 只用实际单按后的异名短窗口。交互等待从末键开始，不能被连点间隔取代。
+        // 首图包含末键后的主动等待，后续两次看见列表之间才是纯观测间隔。
+        // 仍受上方 450 ms 总时限、实发等待、试用必须更早换行和重发不可归因等限制。
+        var maxGap = press.LastSeen == press.At
+            ? Math.Max(MaxObservationGap, Math.Round(Timing.InteractionMs) + FirstFrameAllowanceMs)
+            : MaxObservationGap;
+        var gap = now - press.LastSeen;
         if (press.CanLearn && allowed && elapsed >= 35 && r.Name != press.Current.Name
-            && Math.Abs(y - press.Y) <= 90 && now - press.LastSeen is > 0 and <= MaxObservationGap
+            && Math.Abs(y - press.Y) <= 90 && gap > 0 && gap <= maxGap
             && Timing.InitialInteraction is > 0 and <= 400)
         {
             double ready = (press.LastSeen - press.At + elapsed) * .5;
