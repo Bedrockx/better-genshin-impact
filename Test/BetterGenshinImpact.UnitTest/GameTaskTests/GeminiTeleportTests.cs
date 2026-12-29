@@ -46,7 +46,7 @@ public class GeminiTeleportTests
     [InlineData(20)]
     [InlineData(60)]
     [InlineData(100)]
-    public void LegacyIntervalSurvivesHajimiResetAndAppliesToBothModes(int interval)
+    public void LegacyIntervalStaysInRegularModeAcrossHajimiReset(int interval)
     {
         var options = ConfigService.JsonOptions;
         var tp = JsonSerializer.Deserialize<TpConfig>(
@@ -55,12 +55,12 @@ public class GeminiTeleportTests
         var snapshot = new GeminiTeleportSettings(tp);
         tp.Gemini.ResetLearning();
         Assert.Equal(1.6, snapshot.CreateDelayProfile().RecognitionDelayScale);
-        double scale = Math.Clamp(interval / 20d, .2, 3);
-        Assert.Equal(scale, snapshot.CreateDelayProfile().OperationDelayScale);
+        Assert.Equal(1, snapshot.InputIntervalMultiplier);
+        Assert.Equal(.2, snapshot.CreateDelayProfile().OperationDelayScale);
         tp.Gemini.Reset();
         var reset = new GeminiTeleportSettings(tp).CreateDelayProfile();
         Assert.Equal(1, reset.RecognitionDelayScale);
-        Assert.Equal(scale, reset.OperationDelayScale);
+        Assert.Equal(.2, reset.OperationDelayScale);
         tp.UseGeminiTeleport = false;
         var json = JsonSerializer.SerializeToElement(tp, options);
         Assert.False(json.TryGetProperty("stepIntervalMilliseconds", out _));
@@ -104,6 +104,8 @@ public class GeminiTeleportTests
         Assert.False(values.TryGetProperty("resetVersion", out _));
         Assert.False(values.TryGetProperty("calibrationLock", out _));
         Assert.False(values.TryGetProperty("operationDelayScale", out _));
+        Assert.False(values.TryGetProperty("operationDelayMultiplier", out _));
+        Assert.Equal(1, values.GetProperty("inputIntervalMultiplier").GetDouble());
         var next = new GeminiTeleportSettings(saved.Deserialize<AllConfig>(options)!.TpConfig);
 
         int beforeReset = saves;
@@ -129,7 +131,7 @@ public class GeminiTeleportTests
         Assert.False(next.AllowDragOutsideWindow);
         Assert.True(next.UseFastOpenMap);
         Assert.False(next.DebugProbeMode);
-        Assert.Equal(1.55, next.CreateDelayProfile().OperationDelayScale);
+        Assert.Equal(.2, next.CreateDelayProfile().OperationDelayScale);
         Assert.Equal(1.8, next.CreateDelayProfile().RecognitionDelayScale);
         Assert.Equal(270.2, next.CostZoomSliderBaseMs);
         Assert.Equal(90.3, next.CostZoomWheelBaseMs);
@@ -193,6 +195,14 @@ public class GeminiTeleportTests
 
     private static void AssertGeminiDefaults(GeminiTeleportSettings settings)
     {
+        Assert.Equal(1, settings.InputIntervalMultiplier);
+        var d = settings.CreateDelayProfile();
+        Assert.Equal(new[] { 2, 18, 25, 75, 15, 5, 5, 2, 10, 25, 12, 18 }, new[]
+        {
+            d.DragStepIntervalMs, d.OperationStepDelayMs, d.DragStep0HoldMs, d.DragMinBrakeHoldMs,
+            d.ClickHoldMs, d.ClickPreDownMs, d.WheelPreScrollDelayMs, d.WheelNotchIntervalMs,
+            d.SliderPostMoveSettleMs, d.OptionListClickPreDownMs, d.OptionListReclickPreDownMs, d.DragPreHoldMs
+        });
         Assert.Equal(1, settings.MinZoomLevel);
         Assert.Equal(6, settings.MaxZoomLevel);
         Assert.Equal(1, settings.RecognitionDelayScale);
@@ -692,7 +702,8 @@ public class GeminiTeleportTests
         Assert.Equal(258.42, click.ClickX1080, 4);
         Assert.Equal(306.14, click.ClickY1080, 4);
         Assert.Equal(legacy, config.MapScaleFactor);
-        Assert.Equal(1.5, settings.CreateDelayProfile().OperationDelayScale);
+        Assert.Equal(.2, settings.CreateDelayProfile().OperationDelayScale);
+        Assert.Equal(30, config.TeleportOperationDelayMilliseconds);
     }
 
     [Fact]

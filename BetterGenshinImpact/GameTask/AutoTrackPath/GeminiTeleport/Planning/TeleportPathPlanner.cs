@@ -47,24 +47,24 @@ internal sealed record CostModelParams(
     // 只有快速识别列表、首轮复核成功且无需重选的路径计时，等待的是第二帧复核。
     internal static double SecondaryDelta(GeminiDelayProfile d) =>
         (d.OptionListRetryDelayMs - Default.OptionListRetryDelayMs)
-        + ((d.OptionListClickPreDownMs + d.ClickHoldMs) - (Default.OptionListClickPreDownMs + Default.ClickHoldMs));
+        + (((double)d.OptionListClickPreDownMs + d.ClickHoldMs) - (Default.OptionListClickPreDownMs + Default.ClickHoldMs));
 
     // 滑块按实际要求的最短停稳时间计价。超时只决定何时放弃，不能当作每次都要等待的成本。
     // 单一权重归一到默认大幅缩放，小幅调整和不回中时分别扣除节省的等待。
-    internal static int SliderDelta(GeminiDelayProfile d, double zoomDelta) =>
-        4 * (d.OperationStepDelayMs - Default.OperationStepDelayMs)
+    internal static double SliderDelta(GeminiDelayProfile d, double zoomDelta) =>
+        4d * (d.OperationStepDelayMs - Default.OperationStepDelayMs)
         + (d.SliderPostMoveSettleMs - Default.SliderPostMoveSettleMs)
         + (d.GetSliderZoomMinSettleMs(MapZoomExecutor.IsLargeSliderChange(zoomDelta)) - Default.SliderZoomMinSettleLongMs);
 
     internal static double WheelDelta(GeminiDelayProfile d) =>
-        (d.WheelPreScrollDelayMs - Default.WheelPreScrollDelayMs) + (d.WheelSettleMs - Default.WheelSettleMs);
+        ((double)d.WheelPreScrollDelayMs - Default.WheelPreScrollDelayMs) + (d.WheelSettleMs - Default.WheelSettleMs);
 
     internal static double WheelStepsMs(GeminiDelayProfile d, int notches) =>
         // n 格仅等待 n−1 次，保留默认间隔的常量项以兼容已经校准的基础值。
-        (notches - 1) * d.WheelNotchIntervalMs + notches + Default.WheelNotchIntervalMs;
+        (notches - 1d) * d.WheelNotchIntervalMs + notches + Default.WheelNotchIntervalMs;
 
-    internal static int SkippedSliderWait(GeminiDelayProfile d, bool returnCursor) =>
-        returnCursor ? 0 : d.OperationStepDelayMs + d.SliderPostMoveSettleMs;
+    internal static double SkippedSliderWait(GeminiDelayProfile d, bool returnCursor) =>
+        returnCursor ? 0 : (double)d.OperationStepDelayMs + d.SliderPostMoveSettleMs;
 
     internal static double DragFixedDelta(GeminiDelayProfile d) =>
         2.0 * (d.DragPreHoldMs - Default.DragPreHoldMs)

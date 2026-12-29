@@ -53,6 +53,7 @@ internal sealed class TeleportCostCalibration
     private double _dragError;
     private int _dragCount;
     private bool _retry;
+    private bool _learningEnabled = true;
     internal bool? CrossMap { get; set; }
     internal int ZoomReadRetries { get; private set; }
     internal void NoteZoomReadRetry() => ZoomReadRetries++;
@@ -78,7 +79,7 @@ internal sealed class TeleportCostCalibration
 
     internal void AbortAttempt(GeminiTeleportConfig config, int resetVersion)
     {
-        if (_interrupted || !_wheels.Exists(w => w.Recovery > 0)) return;
+        if (!_learningEnabled || _interrupted || !_wheels.Exists(w => w.Recovery > 0)) return;
         lock (config.CalibrationLock)
         {
             if (_interrupted || config.ResetVersion != resetVersion) return;
@@ -99,7 +100,8 @@ internal sealed class TeleportCostCalibration
     }
 
     internal int PollCompletion(double elapsed, double checkMs) =>
-        CrossMap is bool cross ? _policy.CompletionPoll(_state, elapsed, cross, checkMs)
+        _learningEnabled && CrossMap is bool cross
+            ? _policy.CompletionPoll(_state, elapsed, cross, checkMs)
             : GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds;
 
     internal void RecordCompletion(double ms)
@@ -126,6 +128,7 @@ internal sealed class TeleportCostCalibration
         _wheels.Clear();
         _completion = _dragError = _dragCount = 0;
         _policy = settings?.Policy ?? GeminiLearning.ForLevel(1);
+        _learningEnabled = settings?.LearningEnabled ?? true;
         _state = settings?.Learning ?? new();
         _samples.Clear();
         _geometry.Clear();
@@ -197,6 +200,8 @@ internal sealed class TeleportCostCalibration
 
     internal void Publish(GeminiTeleportConfig config, int resetVersion)
     {
+        // 关闭学习时保留既有数据，本场不发布任何新学习结果。
+        if (!_learningEnabled) return;
         // 整次重试会改变起始视口、点击限制和待执行动作，不能代表常规路径，只结算确认失手。
         if (_retry)
         {

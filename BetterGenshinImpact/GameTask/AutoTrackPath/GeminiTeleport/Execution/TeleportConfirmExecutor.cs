@@ -39,6 +39,7 @@ internal sealed class TeleportConfirmExecutor
         Entered,
         OptionListDetected,
         NonTeleportPanelDetected,
+        EmptyMap,
         MapExitedWithoutTransition,
         Timeout,
     }
@@ -59,6 +60,7 @@ internal sealed class TeleportConfirmExecutor
         private long? _lastConfirmKeyPressTick;
 
         public bool LoadingScreenSeen { get; set; }
+        public int Presses { get; private set; }
 
         internal void MarkOptionReady(string? id, int reselects, bool fastFirstScan)
             => probe?.MarkOptionReady(id, reselects, fastFirstScan);
@@ -71,6 +73,7 @@ internal sealed class TeleportConfirmExecutor
                 return false;
 
             press();
+            Presses++;
             _lastConfirmKeyPressTick = clock();
             probe?.MarkConfirmPressed();
             return true;
@@ -242,7 +245,8 @@ internal sealed class TeleportConfirmExecutor
         TeleportProbeSession? probe = null,
         GiTpPosition? targetTp = null,
         bool prioritizeRecomputeOnMiss = false,
-        Func<Task<(double ClickX, double ClickY)?>>? recenterAndRecomputeClickAsync = null)
+        Func<Task<(double ClickX, double ClickY)?>>? recenterAndRecomputeClickAsync = null,
+        bool verifiedPoint = false)
     {
         bool optionListReopened = false;
         var confirm = new ConfirmAttempt(probe);
@@ -251,6 +255,9 @@ internal sealed class TeleportConfirmExecutor
         {
             while (true)
             {
+                _runtime.DragTiming?.BeforePoint();
+                int hold = _runtime.ActionTiming?.BeforePoint(_delays.ClickHoldMs, verifiedPoint,
+                    _runtime.Calibration.ZoomReadRetries) ?? _delays.ClickHoldMs;
                 await FastInputHelper.FastClickCaptureAsync(
                     _runtime,
                     _captureRect.Width,
@@ -258,11 +265,13 @@ internal sealed class TeleportConfirmExecutor
                     x,
                     y,
                     preDownMs: _delays.ClickPreDownMs,
-                    holdMs: _delays.ClickHoldMs,
+                    holdMs: hold,
                     _ct);
 
+                _runtime.ActionTiming?.ClickReleased();
                 probe?.MarkTargetClicked();
                 var status = await TryConfirmAfterClickAsync(targetTp, confirm);
+                _runtime.DragTiming?.PointResult(status == PointConfirmStatus.Confirmed);
                 if (status == PointConfirmStatus.MapExitedWithoutTransition)
                 {
                     throw new RetryException("大地图已关闭，未观察到传送过渡");
@@ -325,8 +334,13 @@ internal sealed class TeleportConfirmExecutor
         using var ownedOptionFrame = optionFrame;
         if (status == FastConfirmStatus.Entered)
         {
+            _runtime.ActionTiming?.PointResult(confirm.Presses == 1, emptyMap: false);
             return PointConfirmStatus.Confirmed;
         }
+
+        if (status is FastConfirmStatus.OptionListDetected or FastConfirmStatus.NonTeleportPanelDetected
+            || confirm.Presses != 0)
+            _runtime.ActionTiming?.OtherPanel();
 
         if (status == FastConfirmStatus.MapExitedWithoutTransition)
         {
@@ -349,25 +363,31 @@ internal sealed class TeleportConfirmExecutor
             using var tpBtn = raCheck.Find(_assets.TeleportButtonRo);
             if (tpBtn.IsExist())
             {
+                _runtime.ActionTiming?.OtherPanel();
                 return await ConfirmVisibleTeleportButtonAsync(raCheck, confirm);
             }
 
             using var whiteClose = raCheck.Find(_assets.MapCloseButtonWhiteRo);
             if (whiteClose.IsExist())
             {
+                _runtime.ActionTiming?.OtherPanel();
                 await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
                 return PointConfirmStatus.Missed;
             }
 
             if (HasAnyMapChooseIcon(raCheck))
             {
+                _runtime.ActionTiming?.OtherPanel();
                 return await ClickTpPointFromUiAsync(raCheck, targetTp, confirm, scanAttempts: 3);
             }
 
             using var mapClose = raCheck.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", raCheck));
             if (mapClose.IsExist())
             {
-                return await TryHandleOptionListOnceAsync(raCheck, targetTp, confirm);
+                var fallback = await TryHandleOptionListOnceAsync(raCheck, targetTp, confirm);
+                if (status == FastConfirmStatus.EmptyMap && fallback == PointConfirmStatus.Missed && confirm.Presses == 0)
+                    _runtime.ActionTiming?.PointResult(singleDirectResponse: false, emptyMap: true);
+                return fallback;
             }
         }
 
@@ -459,12 +479,15 @@ internal sealed class TeleportConfirmExecutor
             using var tpBtn = curRegion.Find(_assets.TeleportButtonRo);
             if (tpBtn.IsExist())
             {
+                // 面板可能在快检和第一张复查图之后才出现。已响应就打断连续空窗，不增加成功次数。
+                _runtime.ActionTiming?.OtherPanel();
                 return await ConfirmVisibleTeleportButtonAsync(curRegion, confirm);
             }
 
             using var whiteClose = curRegion.Find(_assets.MapCloseButtonWhiteRo);
             if (whiteClose.IsExist())
             {
+                _runtime.ActionTiming?.OtherPanel();
                 await DismissWhitePanelIfOpenAsync(knownWhiteCloseOpen: true);
                 return PointConfirmStatus.Missed;
             }
@@ -492,6 +515,8 @@ internal sealed class TeleportConfirmExecutor
             return PointConfirmStatus.Missed;
         }
 
+        _runtime.ActionTiming?.OtherPanel();
+        _runtime.ActionTiming?.Invalidate();
         long lastClickAt = Environment.TickCount64;
         long appearDeadline = lastClickAt + _delays.OptionListAppearTimeoutMs;
         int reclickCount = 0;
@@ -577,6 +602,8 @@ internal sealed class TeleportConfirmExecutor
         long startTick = Stopwatch.GetTimestamp();
         long popupDeadline = Environment.TickCount64 + basePopupTimeoutMs;
         bool extendedForLayerSwitch = false;
+        int plainMapFrames = 0;
+        bool plainMapOnly = true;
         bool buttonSeen = false;
         bool firstPressed = false;
         double baseLum = 0.0;
@@ -604,6 +631,7 @@ internal sealed class TeleportConfirmExecutor
                 using var mapClose = ra.Find(RecognitionAssets.Get("QuickTeleport", "MapCloseButton", ra));
                 if (mapClose.IsEmpty())
                 {
+                    plainMapOnly = false;
                     lastMapCloseEmpty = true;
                     using var whiteClose = ra.Find(_assets.MapCloseButtonWhiteRo);
                     lastWhiteCloseExist = whiteClose.IsExist();
@@ -622,9 +650,11 @@ internal sealed class TeleportConfirmExecutor
                         return (FastConfirmStatus.OptionListDetected, optionFrame);
                     }
                 }
+                else plainMapFrames++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
+                _runtime.ActionTiming?.Invalidate();
                 _detailLogger?.LogDebug("[GeminiConfirm] 探测传送按钮异常: {Msg}", ex.Message);
             }
             finally
@@ -653,7 +683,8 @@ internal sealed class TeleportConfirmExecutor
 
         if (!buttonSeen)
         {
-            return (FastConfirmStatus.Timeout, null);
+            // 已有面板、跨层动画或等待 F 后的过渡超时都不能归因于鼠标保持时间。
+            return (plainMapOnly && plainMapFrames >= 2 ? FastConfirmStatus.EmptyMap : FastConfirmStatus.Timeout, null);
         }
 
         var status = await WaitLoadingOrMapExitWithRepressAsync(baseLum, loadingTimeoutMs, maxRepress: 3, confirm, firstPressed);
@@ -708,6 +739,7 @@ internal sealed class TeleportConfirmExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
+                _runtime.ActionTiming?.Invalidate();
                 _detailLogger?.LogDebug("[GeminiConfirm] 阶段 2 异常: {Msg}", ex.Message);
             }
 
@@ -833,6 +865,7 @@ internal sealed class TeleportConfirmExecutor
             if (buttonFound)
             {
                 intervened = true;
+                _runtime.ActionTiming?.Invalidate();
                 TryPressConfirmKey(confirm);
             }
 
@@ -845,7 +878,9 @@ internal sealed class TeleportConfirmExecutor
             if (shouldCheckWelkin)
             {
                 // 仅排除实际处理弹窗的样本，保留超过 6 秒的正常加载。
-                intervened |= await _welkinTask.Start(_ct, _runtime);
+                bool handled = await _welkinTask.Start(_ct, _runtime);
+                if (handled) _runtime.ActionTiming?.Invalidate();
+                intervened |= handled;
             }
         }
 
@@ -916,6 +951,7 @@ internal sealed class TeleportConfirmExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
+                _runtime.ActionTiming?.Invalidate();
                 _detailLogger?.LogDebug(ex, "[GeminiConfirm] 二次选点候选识别异常");
                 return default;
             }

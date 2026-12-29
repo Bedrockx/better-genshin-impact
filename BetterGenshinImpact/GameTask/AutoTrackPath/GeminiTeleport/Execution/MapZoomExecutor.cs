@@ -69,6 +69,7 @@ internal sealed class MapZoomExecutor
             currentZoom = measureZoom();
         }
 
+        if (purpose == ZoomPurpose.Recovery) _runtime.InvalidateTiming();
         return await ExecuteZoomAsync(currentZoom, targetZoom, _tpConfig.PrecisionThreshold, maxAllowedZoom,
             _settings.Costs(_delays, 1), moveCursorToCenterAfter, _runtime.Calibration,
             (from, count) => AdjustByWheelAsync(from, targetZoom, measureZoom, probe, count),
@@ -170,6 +171,7 @@ internal sealed class MapZoomExecutor
     private async Task<double> AdjustByWheelAsync(
         double currentZoom, double targetZoom, Func<double> measureZoom, TeleportProbeSession? probe, int notches)
     {
+        _runtime.ActionTiming?.Invalidate();
         // 光标置于地图安全中心再滚动
         MoveTo1080P(960, 540);
         await PreciseDelayHelper.DelayAsync(_runtime, _delays.WheelPreScrollDelayMs, _ct);
@@ -210,12 +212,13 @@ internal sealed class MapZoomExecutor
         }
 
         targetZoom = Math.Clamp(targetZoom, 1.0d, 6.0d);
+        if (purpose == ZoomPurpose.Recovery) _runtime.InvalidateTiming();
         double bias = (targetZoom > 1.05d && targetZoom < 5.95d) ? _settings.Geometry.SliderBias : 0.0d;
         double aimedZoom = Math.Clamp(targetZoom - bias, 1.0d, 6.0d);
 
         double targetY = _tpConfig.ZoomStartY + (_tpConfig.ZoomEndY - _tpConfig.ZoomStartY) * (aimedZoom - 1.0d) / 5.0d;
         var sampleBefore = new Vec3b[MapDragExecutor.MapSamplePointCount];
-        int opDelay = _delays.OperationStepDelayMs;
+        int manual = _delays.OperationStepDelayMs;
         double targetTolerance = Math.Max(_tpConfig.PrecisionThreshold, 0.15d);
         double afterZoom;
         for (int attempt = 0; ; attempt++)
@@ -226,6 +229,11 @@ internal sealed class MapZoomExecutor
             bool hasSampleBefore = TryCaptureSliderCanvasSamples(sampleBefore);
             bool sampleIsFlat = hasSampleBefore && MapDragExecutor.IsMapSampleFlat(sampleBefore, MapDragExecutor.MapSampleThreshold(10, isUndergroundDarkened));
 
+            // 同一个值只用于首次滑块的按前、按后和松开前。补拖和回中沿用用户倍率。
+            int opDelay = attempt == 0 && _runtime.ActionTiming is { } timing
+                ? timing.BeginSlider(manual, currentZoom, targetZoom, purpose == ZoomPurpose.Planned
+                    && hasSampleBefore && !isUndergroundDarkened && _runtime.Calibration.ZoomReadRetries == 0)
+                : manual;
             MoveTo1080P(SliderDragX1080, initialY);
             await PreciseDelayHelper.DelayAsync(_runtime, opDelay, _ct);
             try
@@ -240,9 +248,10 @@ internal sealed class MapZoomExecutor
                 _runtime.ReleaseLeft();
             }
 
+            if (attempt == 0) _runtime.ActionTiming?.SliderReleased();
             if (moveCursorToCenterAfter)
             {
-                await PreciseDelayHelper.DelayAsync(_runtime, opDelay, _ct);
+                await PreciseDelayHelper.DelayAsync(_runtime, manual, _ct);
                 MoveTo1080P(960, 540);
                 await PreciseDelayHelper.DelayAsync(_runtime, _delays.SliderPostMoveSettleMs, _ct);
             }
@@ -253,17 +262,21 @@ internal sealed class MapZoomExecutor
             if (settled && sampledZoom is double settledZoom)
             {
                 afterZoom = settledZoom;
+                _runtime.ActionTiming?.SliderSettled(attempt, afterZoom, targetZoom, movedOffSlider,
+                    _runtime.Calibration.ZoomReadRetries);
                 // 补读、补拖及滚轮或定位失败后的接管只用于恢复现场。
                 if (attempt == 0 && !movedOffSlider)
                     RecordSettledSlider(_runtime.Calibration, purpose, currentZoom, targetZoom, aimedZoom, afterZoom,
-                        Stopwatch.GetElapsedTime(startTick).TotalMilliseconds, moveCursorToCenterAfter);
+                        Stopwatch.GetElapsedTime(startTick).TotalMilliseconds, moveCursorToCenterAfter, opDelay == manual);
                 break;
             }
 
+            _runtime.DragTiming?.Invalidate();
             // 超时边缘补采一帧，避免画布刚好晚几毫秒完成渲染时把已到位的结果误判成失败重试。
             double? fallbackZoom = TryReadZoomAfterTimeout(moveCursorOffSlider: !moveCursorToCenterAfter);
             if (IsZoomAtTarget(fallbackZoom, targetZoom, targetTolerance, maxAllowedZoom))
             {
+                _runtime.ActionTiming?.Invalidate();
                 afterZoom = fallbackZoom!.Value;
                 _detailLogger?.LogDebug("[GeminiZoom] 滑块缩放超时后补读确认已到位 target={Target:0.00} actual={Actual:0.00}",
                     targetZoom, afterZoom);
@@ -274,6 +287,7 @@ internal sealed class MapZoomExecutor
             {
                 _detailLogger?.LogDebug("[GeminiZoom] 滑块拖动疑似被吞（target={Target:0.00} actual={Actual:0.00}），原地补拖一次",
                     targetZoom, observedZoom);
+                _runtime.ActionTiming?.SliderRetry(observedZoom, movedOffSlider);
                 currentZoom = observedZoom;
                 continue;
             }
@@ -288,10 +302,10 @@ internal sealed class MapZoomExecutor
     }
 
     internal static void RecordSettledSlider(TeleportCostCalibration calibration, ZoomPurpose purpose,
-        double from, double target, double aimed, double actual, double elapsedMs, bool returnCursor)
+        double from, double target, double aimed, double actual, double elapsedMs, bool returnCursor, bool standardTiming = true)
     {
         if (purpose != ZoomPurpose.Planned || !MovedToward(from, actual, target)) return;
-        calibration.RecordSlider(elapsedMs, returnCursor, Math.Abs(from - target));
+        if (standardTiming) calibration.RecordSlider(elapsedMs, returnCursor, Math.Abs(from - target));
         if (target is not (> 1.15 and < 5.85) || aimed is not (> 1.15 and < 5.85) || actual is not (> 1.15 and < 5.85))
             return;
 
@@ -339,6 +353,7 @@ internal sealed class MapZoomExecutor
                         if (!canvasMoved && Stopwatch.GetElapsedTime(startTick).TotalMilliseconds >= 60)
                         {
                             double? earlyZoom = _measureFrameZoom(frame);
+                            _runtime.ActionTiming?.SliderFrame(earlyZoom);
                             if (IsZoomAtTarget(earlyZoom, targetZoom, targetTolerance, maxAllowedZoom))
                             {
                                 sampledZoom = earlyZoom;
@@ -370,6 +385,7 @@ internal sealed class MapZoomExecutor
                         if (hits >= 2 && Stopwatch.GetElapsedTime(lastMotionTick).TotalMilliseconds >= minSettleMs)
                         {
                             sampledZoom = _measureFrameZoom(frame);
+                            _runtime.ActionTiming?.SliderFrame(sampledZoom);
                             if (IsZoomAtTarget(sampledZoom, targetZoom, targetTolerance, maxAllowedZoom))
                             {
                                 return (true, sampledZoom, movedOffSlider);
@@ -379,6 +395,7 @@ internal sealed class MapZoomExecutor
                             {
                                 cursorOnSlider = false;
                                 movedOffSlider = true;
+                                _runtime.ActionTiming?.Invalidate();
                                 MoveTo1080P(960, 540);
                             }
                         }
@@ -389,6 +406,7 @@ internal sealed class MapZoomExecutor
                 }
                 else
                 {
+                    _runtime.ActionTiming?.Invalidate();
                     hasPrev = false;
                     hits = 0;
                     sampledZoom = null;
@@ -396,6 +414,7 @@ internal sealed class MapZoomExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
+                _runtime.ActionTiming?.Invalidate();
                 _detailLogger?.LogDebug(ex, "[GeminiZoom] 滑块缩放画布采样失败");
                 hasPrev = false;
                 hits = 0;
@@ -427,9 +446,11 @@ internal sealed class MapZoomExecutor
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
+            _runtime.ActionTiming?.Invalidate();
             _detailLogger?.LogDebug(ex, "[GeminiZoom] 超时补读缩放失败");
         }
 
+        _runtime.ActionTiming?.Invalidate();
         if (!moveCursorOffSlider)
         {
             return null;

@@ -20,7 +20,7 @@ public class GeminiTeleportCostCalibrationTests
         var calibration = new TeleportCostCalibration();
         int changes = 0;
         config.PropertyChanged += (_, _) => changes++;
-        calibration.BeginAttempt(current.CreateDelayProfile());
+        calibration.BeginAttempt(GeminiDelayProfile.Default); // 历史样本按记录时的输入档位还原。
         calibration.RecordSwitch(AreaSwitchKind.TeyvatSameMap, 165, 190);
         calibration.RecordSlider(320, movedCursorBack: true, zoomDelta: 3);
         calibration.RecordWheel(144, 4);
@@ -107,10 +107,10 @@ public class GeminiTeleportCostCalibrationTests
     }
 
     [Theory]
-    [InlineData(.2, 3)]
-    [InlineData(1, 7)]
-    [InlineData(2, 18)]
-    [InlineData(3, 29)]
+    [InlineData(.5, 3)]
+    [InlineData(2.5, 7)]
+    [InlineData(8, 18)]
+    [InlineData(13.5, 29)]
     public void DistancePricePreservesTheOldMeasurementScale(double operation, double factor)
     {
         var legacy = JsonSerializer.Deserialize<GeminiTeleportConfig>(

@@ -1388,10 +1388,25 @@
                                 <ComboBoxItem Content="XHigh" />
                                 <ComboBoxItem Content="Max" />
                                 <ComboBoxItem Content="Persistent" />
+                                <ComboBoxItem Content="Off" />
                             </ComboBox>
                             <StackPanel>
                                 <ui:TextBlock Text="{i18n:T 自适应学习强度}" TextWrapping="Wrap" />
-                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 档位越高，耗时估计更新越快，临近落地时检测越频繁。高风险操作的学习速度受限。键鼠间隔使用下方的传送操作间隔倍率。日常推荐 Medium。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 档位越高，试调越频繁；Off 关闭学习。日常推荐 Medium。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T Off 保留已有数据，停止试调和记录。所有操作间隔按倍率执行，落地轮询使用固定间隔。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 在 1920×1080、识别倍率为 1 时，可自动调节滑块拖动间隔和提瓦特普通锚点直点的按住时间。开启传送点网络定位后，还可调节提瓦特长拖的按下前后等待和步间。其他操作按下方倍率执行。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 还会学习切区、缩放、拖图、定位、列表选点和落地耗时，以及滚轮步幅、滑块偏差和拖图误差。}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,12,0,0">
+                            <ui:TextBox DockPanel.Dock="Right" Width="126" Margin="12,0,0,0"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.Name="{i18n:T 传送操作间隔倍率}"
+                                        Text="{Binding Config.TpConfig.Gemini.InputIntervalText, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}" />
+                            <StackPanel>
+                                <ui:TextBlock Text="{i18n:T 传送操作间隔倍率}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 默认 1 倍对应原 0.2 倍，5 倍对应原 1 倍。拖图步间单独按 2 毫秒乘倍率计算，自动学习时从 2 毫秒起步。}" />
                             </StackPanel>
                         </DockPanel>
 
@@ -1487,6 +1502,15 @@
                                      IsChecked="{Binding Config.TpConfig.MapDragUseRelativeMove, Mode=TwoWay}" />
                 </Grid>
                 <Grid Margin="16">
+                    <Grid.Style>
+                        <Style TargetType="Grid">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Config.TpConfig.UseGeminiTeleport}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Grid.Style>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />

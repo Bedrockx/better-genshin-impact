@@ -7,12 +7,15 @@ namespace BetterGI.Plugin.GeminiTeleport;
 /// </summary>
 internal sealed class GeminiDelayProfile
 {
-    public static GeminiDelayProfile Default { get; } = Create(1.0d, 1.0d);
+    internal const int InitialDragStepMs = 2;
+
+    // 已保存的成本以旧版 1 倍、步间 5 ms 为基准，保持归一化尺度不变。
+    public static GeminiDelayProfile Default { get; } = new(1d, 1d, 5);
 
     public double OperationDelayScale { get; }
     public double RecognitionDelayScale { get; }
 
-    public int DragStepIntervalMs => Interpolate(OperationDelayScale, 1, 5, 16);
+    public int DragStepIntervalMs { get; }
     public int OperationStepDelayMs => Interpolate(OperationDelayScale, 18, 25, 38);
     public int DragStep0HoldMs => Interpolate(OperationDelayScale, 25, 35, 48);
     public int DragMinBrakeHoldMs => Interpolate(OperationDelayScale, 75, 100, 135);
@@ -79,22 +82,32 @@ internal sealed class GeminiDelayProfile
     public int UnknownUiPollTimeoutMs => Interpolate(RecognitionDelayScale, 500, 560, 750);
     public int UnknownUiPostEscDelayMs => Interpolate(RecognitionDelayScale, 260, 300, 400);
 
-    private GeminiDelayProfile(double operationDelayScale, double recognitionDelayScale)
+    private GeminiDelayProfile(double operationDelayScale, double recognitionDelayScale, int dragStepIntervalMs)
     {
-        OperationDelayScale = ClampScale(operationDelayScale);
+        OperationDelayScale = operationDelayScale;
         RecognitionDelayScale = ClampScale(recognitionDelayScale);
+        DragStepIntervalMs = dragStepIntervalMs;
     }
 
-    public static GeminiDelayProfile Create(double operationDelayScale, double recognitionDelayScale)
-        => new(operationDelayScale, recognitionDelayScale);
+    public static GeminiDelayProfile Create(double inputIntervalMultiplier, double recognitionDelayScale)
+    {
+        double multiplier = double.IsFinite(inputIntervalMultiplier) && inputIntervalMultiplier >= 0
+            ? inputIntervalMultiplier : GeminiTeleportSettings.DefaultDelayScale;
+        // 步间单独按 2 ms 线性缩放，其他操作沿用原分段曲线，新 1 倍对应原 0.2 倍。
+        return new(multiplier / 5d, recognitionDelayScale, RoundDelay(InitialDragStepMs * multiplier));
+    }
+
+    private static int RoundDelay(double ms, int minValue = 0)
+        => (int)Math.Clamp(Math.Round(ms, MidpointRounding.AwayFromZero), minValue, int.MaxValue);
 
     internal static int Interpolate(double scale, int v02, int v10, int v20, int minValue = 0)
     {
-        double s = ClampScale(scale);
+        // 构造时已单独校验操作倍率与识别倍率。操作沿原分段曲线外推，保留原取整方式。
+        double s = scale;
         double raw = s <= 1.0d
             ? v02 + (v10 - v02) * ((s - 0.2d) / 0.8d)
             : v10 + (v20 - v10) * (s - 1.0d);
-        return Math.Max(minValue, (int)Math.Round(raw, MidpointRounding.AwayFromZero));
+        return RoundDelay(raw, minValue);
     }
 
     private static double ClampScale(double scale)

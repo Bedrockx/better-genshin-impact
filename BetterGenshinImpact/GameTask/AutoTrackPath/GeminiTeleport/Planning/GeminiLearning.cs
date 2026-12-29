@@ -10,6 +10,8 @@ namespace BetterGI.Plugin.GeminiTeleport;
 internal sealed record GeminiLearning(double Alpha, int PollMs)
 {
     internal const double TieRatio = .04;
+    // 与设置页的 Off 档一致。新增档位追加在末尾，保留 0 至 5 已保存的档位含义。
+    internal const int OffLevel = 6;
     private const double MediumAlpha = .05;
     private const double HighAlpha = .07;
     private const double MaxProfileAlpha = .12;
@@ -22,6 +24,9 @@ internal sealed record GeminiLearning(double Alpha, int PollMs)
     // 冷启动仍按站取均值。历史充分后，不因提高档位而更快撤掉拖动安全余量。
     internal double DragErrorAlpha(int count) => Math.Max(RouteCostAlpha, 1d / (count + 1));
 
+    internal static bool Enabled(int level) => level != OffLevel;
+
+    // Off 档不收敛任何学习结果，落地轮询回退默认间隔。
     internal static GeminiLearning ForLevel(int level) => level switch
     {
         0 => new(.025, 110),
@@ -29,6 +34,7 @@ internal sealed record GeminiLearning(double Alpha, int PollMs)
         3 => new(.09, 70),
         4 => new(MaxProfileAlpha, 60),
         5 => new(.18, 50),
+        OffLevel => new(0, GeminiTeleportSettings.DefaultCompletionPollIntervalMilliseconds),
         _ => new(MediumAlpha, 90)
     };
 

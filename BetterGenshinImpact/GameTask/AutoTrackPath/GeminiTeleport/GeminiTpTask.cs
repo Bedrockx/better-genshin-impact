@@ -230,6 +230,25 @@ internal sealed class GeminiTpTask
 
         var probe = new TeleportProbeSession(_logger, mapName, _settings.DebugProbeMode, _detailLogger is not null);
         _runtime.Calibration.BeginAttempt(_delays, _settings, retryTimes > 0);
+        var area = _runtime.SystemInfo.CaptureAreaRect;
+        _runtime.DragTiming = GeminiDragTiming.Enabled(_settings, mapName, area.Width, area.Height,
+            retryTimes, force, _runtime.ActivityVersion)
+            ? new GeminiDragTiming(_tpConfig, _settings, _delays.DragStepIntervalMs) : null;
+
+        _runtime.ActionTiming = GeminiActionTiming.Enabled(_settings, area.Width, area.Height,
+            retryTimes, force, _runtime.ActivityVersion) && !pullZoomForEdgeRecognition
+            ? new GeminiActionTiming(_tpConfig, _settings) : null;
+
+        void FinishTiming(bool success)
+        {
+            if (_runtime.DragTiming is null && _runtime.ActionTiming is null) return;
+            bool uninterrupted = !_ct.IsCancellationRequested && !RunnerContext.Instance.IsSuspend
+                && ReferenceEquals(_runtime.Binding, TaskContext.Instance().Runtime)
+                && ReferenceEquals(_tpConfig.Gemini, _calibrationConfig) && _tpConfig.UseGeminiTeleport
+                && _calibrationConfig.RecognitionDelayScale == _settings.RecognitionDelayScale;
+            _runtime.DragTiming?.Complete(success, uninterrupted, _runtime.Calibration.ZoomReadRetries);
+            _runtime.ActionTiming?.Complete(success, uninterrupted, _runtime.Calibration.ZoomReadRetries);
+        }
 
         try
         {
@@ -600,6 +619,9 @@ internal sealed class GeminiTpTask
             double effectiveClickMaxZoom = planned.Chosen.UseSecondarySelect
                 ? secondarySelectMaxZoom
                 : singleClickMaxZoom;
+            _runtime.ActionTiming?.SetPlan(planned.Chosen.Strategy, isTeyvat && targetTp.Type == "TeleportWaypoint"
+                && !planned.Chosen.UseSecondarySelect && planned.Chosen.SwitchAreaName is null
+                && !willForceCrossMapSwitch && !pendingGroundSwitch && lastAreaSwitch is null);
             probe.SetPlanningInfo(planned);
             _detailLogger?.LogDebug("[GeminiPlan] 选中={Desc} 预估={Est:0}ms (候选数={Count})",
                 planned.Chosen.Description, planned.Chosen.EstimatedMs, planned.Candidates.Count);
@@ -829,6 +851,7 @@ internal sealed class GeminiTpTask
                     }
                     catch (RetryException ex) when (guard < 2 && ex.Message == BigMapUiMissingMessage)
                     {
+                        _runtime.InvalidateTiming();
                         latestOcclusions = null;
                         CheckMapReopen(willForceCrossMapSwitch, await EnsureBigMapOpenAsync(mapName, "终检Rect大地图丢失"));
                         currentZoom = ReadCurrentZoomLevel();
@@ -842,6 +865,7 @@ internal sealed class GeminiTpTask
                     }
                 }
 
+                _runtime.InvalidateTiming();
                 verifiedBigMapRect = null;
                 if (guard >= 2)
                 {
@@ -952,6 +976,7 @@ internal sealed class GeminiTpTask
                 },
                 probe,
                 targetTp: force ? null : targetTp,
+                verifiedPoint: !usedGeometricClick,
                 prioritizeRecomputeOnMiss: usedGeometricClick || (isTeyvat && pendingGroundSwitch),
                 recenterAndRecomputeClickAsync: async () =>
                 {
@@ -1061,6 +1086,7 @@ internal sealed class GeminiTpTask
                 probe.RecordSamples(_runtime.Calibration);
                 _runtime.Calibration.Publish(_calibrationConfig, _settings.ResetVersion);
             }
+            FinishTiming(true);
             probe.CompleteAndLog(success: true);
             return (x, y);
         }
@@ -1070,11 +1096,14 @@ internal sealed class GeminiTpTask
                 && !_ct.IsCancellationRequested && !RunnerContext.Instance.IsSuspend
                 && ReferenceEquals(_tpConfig.Gemini, _calibrationConfig))
                 _runtime.Calibration.AbortAttempt(_calibrationConfig, _settings.ResetVersion);
+            if (ex is not OperationCanceledException and not NormalEndException) FinishTiming(false);
             probe.CompleteAndLog(success: false);
             throw;
         }
         finally
         {
+            _runtime.DragTiming = null;
+            _runtime.ActionTiming = null;
             _runtime.EndMapPlan();
         }
     }
@@ -2092,6 +2121,7 @@ internal sealed class GeminiTpTask
         double zoomNow = currentZoom;
         if (await EnsureBigMapOpenAsync(mapName, "初始定位失败自救"))
         {
+            _runtime.InvalidateTiming();
             trace?.Add("ReopenBigMap");
             updateOcclusions?.Invoke(null);
             zoomNow = ReadCurrentZoomLevel();
@@ -2125,6 +2155,7 @@ internal sealed class GeminiTpTask
         // 自救 2：强制切换到目标区域再定位
         if (await EnsureBigMapOpenAsync(mapName, "强制切区自救"))
         {
+            _runtime.InvalidateTiming();
             trace?.Add("ReopenBeforeSwitch");
             updateOcclusions?.Invoke(null);
             zoomNow = ReadCurrentZoomLevel();
@@ -2805,6 +2836,7 @@ internal sealed class GeminiTpTask
         NewRetry.Do(() =>
         {
             attempt++;
+            if (attempt > 1) _runtime.InvalidateTiming();
             _ct.ThrowIfCancellationRequested();
             using var ra = _runtime.CaptureToRectArea();
             using var scaleBtn = ra.Find(_assets.MapScaleButtonRo);

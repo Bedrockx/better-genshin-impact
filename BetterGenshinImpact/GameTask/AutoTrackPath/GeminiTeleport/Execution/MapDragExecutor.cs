@@ -181,6 +181,7 @@ internal sealed class MapDragExecutor
         Func<Point2f, DynamicBigMapOcclusions, bool>? canSkipLocateBeforePostZoom = null,
         bool isUndergroundDarkened = false)
     {
+        _runtime.ActionTiming?.Invalidate();
         bool isTeyvatMap = string.Equals(mapName, MapTypes.Teyvat.ToString(), StringComparison.Ordinal);
         double effectiveZoom = TeleportClickSafeZone.GetEffectiveZoom(mapName, currentZoom);
 
@@ -208,6 +209,7 @@ internal sealed class MapDragExecutor
 
         var (realRect, dragBounds) = GetCurrentWindowAndDragBounds();
 
+        if (failedStarts1080P.Count > 0) _runtime.DragTiming?.Invalidate();
         var runway = DragRunwayPlanner.SelectBestDragRunway(
             compensatedDx1080,
             compensatedDy1080,
@@ -256,13 +258,22 @@ internal sealed class MapDragExecutor
         bool allowDeadReckonNow = false;
         bool lowContrastLanding = false;
 
+        if (iteration > 0) _runtime.DragTiming?.Invalidate();
+        var learning = isTeyvatMap && realRect.Width == 1920 && realRect.Height == 1080
+            && GeminiDragTiming.CanStart(iteration, startVerified, failedStarts1080P.Count == 0,
+                isUndergroundDarkened, currentZoom, canSkipLocateBeforePostZoom is null,
+                dragLenPx > LongDragThresholdPx, _runtime.Calibration.ZoomReadRetries)
+            ? _runtime.DragTiming : null;
+        bool checkedStill = false;
         int stepInterval = _delays.DragStepIntervalMs;
-        int preHold = _delays.DragPreHoldMs;
+        int manualHold = _delays.DragPreHoldMs;
+        var (beforePress, afterPress) = learning?.BeginHolds(manualHold, steps) ?? (manualHold, manualHold);
         int step0Hold = _delays.DragStep0HoldMs;
 
         async Task DismissBlockingPopupAsync()
         {
             blockedByPopup = true;
+            learning?.Invalidate();
             _runtime.ReleaseLeft();
             isMouseDown = false;
             await PreciseDelayHelper.DelayAsync(_runtime, _delays.WhitePanelDismissDelayMs, _ct);
@@ -282,7 +293,7 @@ internal sealed class MapDragExecutor
         double beforeBrakeMs = 0, movingMs = 0, settleMs = 0, locateMs = 0, verifiedMs = 0;
         bool settledOnce = false;
         MoveTo1080P(startPt.X, startPt.Y, realRect);
-        await PreciseDelayHelper.DelayAsync(_runtime, preHold, _ct);
+        await PreciseDelayHelper.DelayAsync(_runtime, beforePress, _ct);
 
         Vec3b[] sampleBefore = new Vec3b[MapSamplePointCount];
         Vec3b[] sampleMid = new Vec3b[MapSamplePointCount];
@@ -297,7 +308,8 @@ internal sealed class MapDragExecutor
         {
             _runtime.PressLeft();
             isMouseDown = true;
-            await PreciseDelayHelper.DelayAsync(_runtime, preHold, _ct);
+            await PreciseDelayHelper.DelayAsync(_runtime, afterPress, _ct);
+            learning?.HoldsCompleted();
 
             using (var snapBefore = _runtime.CaptureToRectArea())
             {
@@ -330,18 +342,22 @@ internal sealed class MapDragExecutor
                     // 首步保持和中途画面检查是固定开销，不能随拖动距离一起放大。
                     movingMs += Stopwatch.GetElapsedTime(moveStart).TotalMilliseconds;
                     await PreciseDelayHelper.DelayAsync(_runtime, step0Hold, _ct);
+                    if (learning is not null && ReferenceEquals(learning, _runtime.DragTiming))
+                        stepInterval = learning.Begin(steps, hasSample && !lowContrast && !motionUnknown);
                     moveStart = Stopwatch.GetTimestamp();
                 }
 
                 await PreciseDelayHelper.DelayAsync(_runtime, stepInterval, _ct);
+                learning?.StepCompleted();
                 movingMs += Stopwatch.GetElapsedTime(moveStart).TotalMilliseconds;
 
                 if (!midChecked && hasSample && steps > 3 && i >= steps / 2)
                 {
                     midChecked = true;
                     using var snapMid = _runtime.CaptureToRectArea();
-                    if (TryCaptureDragSamples(snapMid.SrcMat, sampleMid, lowContrast)
-                        && (lowContrast
+                    bool hasMid = TryCaptureDragSamples(snapMid.SrcMat, sampleMid, lowContrast);
+                    if (!hasMid) _runtime.DragTiming?.Invalidate();
+                    if (hasMid && (lowContrast
                             ? !DidLowContrastMapMove(sampleBefore, sampleMid, isUndergroundDarkened)
                             : AreMapSamplesClose(sampleMid, sampleBefore, settleThreshold)))
                     {
@@ -447,13 +463,16 @@ internal sealed class MapDragExecutor
                         try
                         {
                             using var snapAfterLocate = _runtime.CaptureToRectArea();
-                            mapMoved = TryCaptureDragSamples(snapAfterLocate.SrcMat, postLocateSamples, lowContrast)
-                                       && (lowContrast
+                            bool sampled = TryCaptureDragSamples(snapAfterLocate.SrcMat, postLocateSamples, lowContrast);
+                            mapMoved = sampled && (lowContrast
                                            ? DidLowContrastMapMove(settledSamples, postLocateSamples, isUndergroundDarkened)
                                            : DidMapMoveBetweenSamples(settledSamples, postLocateSamples, motionThreshold));
+                            checkedStill = sampled && !mapMoved;
+                            if (!checkedStill) _runtime.DragTiming?.Invalidate();
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
                         {
+                            _runtime.DragTiming?.Invalidate();
                             _detailLogger?.LogDebug("[GeminiDrag] 定位后画布复检异常: {Msg}", ex.Message);
                         }
 
@@ -506,6 +525,8 @@ internal sealed class MapDragExecutor
 
         if (blockedByPopup || midCheckZeroMove)
         {
+            if (noMotionAfterDrag) learning?.NoMotion();
+            else learning?.Invalidate();
             if (noMotionAfterDrag)
             {
                 _logger.LogWarning("地图画面未变化，换个位置重新拖动");
@@ -544,6 +565,7 @@ internal sealed class MapDragExecutor
             rawExpectedWorldDist, actualWorldDist, ratio, cosine, jumpFromPred);
         if (locationStatus == DragLocationStatus.DeadReckon)
         {
+            _runtime.DragTiming?.Invalidate();
             double deadDist = predictedCenter.DistanceTo(currentCenter);
             double deadRatio = rawExpectedWorldDist > 1e-3 ? deadDist / rawExpectedWorldDist : 0;
             probe?.RecordDrag();
@@ -567,6 +589,8 @@ internal sealed class MapDragExecutor
 
         if (locationStatus == DragLocationStatus.NoMotion)
         {
+            learning?.NoMotionAfterLocate(locateResult, currentZoom, settledOnce, checkedStill,
+                lowContrastLanding, _runtime.Calibration.ZoomReadRetries);
             _logger.LogWarning("地图拖动未生效，换个位置重试");
 
             probe?.RecordDrag();
@@ -593,13 +617,16 @@ internal sealed class MapDragExecutor
         }
 
         DragGeometrySample? geometry = null;
+        if (!settledOnce || locateResult.Retried) _runtime.DragTiming?.Invalidate();
         if (settledOnce && !locateResult.Retried)
         {
             double actualPx = actualWorldDist * _effectiveMapScaleFactor / effectiveZoom;
             double errorPx = jumpFromPred * _effectiveMapScaleFactor / effectiveZoom;
             geometry = new DragGeometrySample(mapName, currentZoom, startVerified, locateResult, lowContrastLanding,
                 dragLenPx, actualPx, errorPx, slope, predScale * dragLenPx);
-            _runtime.Calibration.RecordDrag(beforeBrakeMs, movingMs, settleMs, steps, verifiedMs);
+            learning?.VerifyDrag(checkedStill && motionDetected && !lowContrastLanding);
+            if (stepInterval == _delays.DragStepIntervalMs && beforePress == manualHold && afterPress == manualHold)
+                _runtime.Calibration.RecordDrag(beforeBrakeMs, movingMs, settleMs, steps, verifiedMs);
             if (locateResult.UsedLandmarks || locateResult.UsedWarm || locateResult.UsedLocal)
             {
                 _runtime.Calibration.RecordLocalLocate(locateMs);
@@ -641,6 +668,7 @@ internal sealed class MapDragExecutor
     {
         if (outcome.Geometry is not { } segment) return;
         bool eligible = segment.TryRecord(_runtime.Calibration, outcome.Cosine, finalZoom);
+        _runtime.DragTiming?.Observe(segment, outcome.Cosine, finalZoom, eligible, _runtime.Calibration.ZoomReadRetries);
         if (_settings.DebugProbeMode)
         {
             // eligible 只表示本段通过斜率筛选。整次传送失败、中断、重试或重置时不会发布。
@@ -961,8 +989,9 @@ internal sealed class MapDragExecutor
                 try
                 {
                     using var ra = _runtime.CaptureToRectArea();
-                    if (TryCaptureDragSamples(ra.SrcMat, curSamples, lowContrast)
-                        && (lowContrast
+                    bool sampled = TryCaptureDragSamples(ra.SrcMat, curSamples, lowContrast);
+                    if (!sampled) _runtime.DragTiming?.Invalidate();
+                    if (sampled && (lowContrast
                             ? DidLowContrastMapMove(sampleBefore, curSamples, isUndergroundDarkened)
                             : !AreMapSamplesClose(curSamples, sampleBefore, motionThreshold)))
                     {
@@ -975,6 +1004,7 @@ internal sealed class MapDragExecutor
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
                 {
+                    _runtime.DragTiming?.Invalidate();
                     _detailLogger?.LogDebug("[GeminiDrag] 阶段A运动检测异常: {Msg}", ex.Message);
                 }
 
@@ -1032,11 +1062,13 @@ internal sealed class MapDragExecutor
                 }
                 else
                 {
+                    _runtime.DragTiming?.Invalidate();
                     hits = 0;
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
             {
+                _runtime.DragTiming?.Invalidate();
                 _detailLogger?.LogDebug("[GeminiDrag] 阶段B稳定检测异常: {Msg}", ex.Message);
                 hits = 0;
             }

@@ -1,6 +1,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using BetterGI.Plugin.GeminiTeleport;
 using System;
+using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace BetterGenshinImpact.GameTask.AutoTrackPath;
 
@@ -19,12 +21,12 @@ public sealed partial class GeminiTeleportConfig : ObservableObject
     internal const double DefaultCostLocalLocateMs = 55;
     internal const double DefaultCostSecondarySelectMs = 595;
 
-    // 与设置页的 Low、Medium、High、XHigh、Max、Persistent 顺序一致。未知档位回退到日常默认档。
+    // 与设置页的 Low、Medium、High、XHigh、Max、Persistent、Off 顺序一致。未知档位回退到日常默认档。
     private int _learningLevel = 1;
     public int LearningLevel
     {
         get => _learningLevel;
-        set => SetProperty(ref _learningLevel, value is >= 0 and <= 5 ? value : 1);
+        set => SetProperty(ref _learningLevel, value is >= 0 and <= GeminiLearning.OffLevel ? value : 1);
     }
 
     private GeminiLearningState _learning = new();
@@ -32,6 +34,34 @@ public sealed partial class GeminiTeleportConfig : ObservableObject
     {
         get => _learning;
         set => SetProperty(ref _learning, value ?? new());
+    }
+
+    private double _inputIntervalMultiplier = DefaultDelayScale;
+
+    /// <summary>哈基米传送独立倍率。新基准使用新配置键，不接收旧倍率或常规传送的设置。</summary>
+    public double InputIntervalMultiplier
+    {
+        get => _inputIntervalMultiplier;
+        set
+        {
+            if (!double.IsFinite(value) || value < 0) return;
+            if (SetProperty(ref _inputIntervalMultiplier, value))
+                OnPropertyChanged(nameof(InputIntervalText));
+        }
+    }
+
+    [JsonIgnore, Newtonsoft.Json.JsonIgnore]
+    public string InputIntervalText
+    {
+        get => InputIntervalMultiplier.ToString(CultureInfo.InvariantCulture);
+        set
+        {
+            // 不解析千分位，避免将小数逗号误读为数百倍。
+            if ((!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double scale)
+                 && !double.TryParse(value, NumberStyles.Float, CultureInfo.CurrentCulture, out scale))
+                || !double.IsFinite(scale) || scale < 0) throw new FormatException();
+            InputIntervalMultiplier = scale;
+        }
     }
 
     private double _minZoomLevel = 1;
@@ -180,6 +210,7 @@ public sealed partial class GeminiTeleportConfig : ObservableObject
             ResetLearning();
             var defaults = new GeminiTeleportConfig();
             LearningLevel = defaults.LearningLevel;
+            InputIntervalMultiplier = defaults.InputIntervalMultiplier;
             MinZoomLevel = defaults.MinZoomLevel;
             MaxZoomLevel = defaults.MaxZoomLevel;
             RecognitionDelayScale = defaults.RecognitionDelayScale;

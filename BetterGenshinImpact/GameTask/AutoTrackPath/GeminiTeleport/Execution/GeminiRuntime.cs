@@ -22,6 +22,15 @@ internal sealed class GeminiRuntime(CancellationToken ct) : JobUiContext
     internal IGameWindow Window => Binding.Window;
     internal ISystemInfo SystemInfo { get; } = TaskContext.Instance().SystemInfo;
     internal TeleportCostCalibration Calibration { get; } = new();
+    internal GeminiDragTiming? DragTiming { get; set; }
+    internal GeminiActionTiming? ActionTiming { get; set; }
+
+    internal void InvalidateTiming()
+    {
+        DragTiming?.Invalidate();
+        ActionTiming?.Invalidate();
+    }
+
     private bool _holdingLeft;
     internal int ActivityVersion { get; private set; }
     internal int CaptureVersion { get; private set; }
@@ -56,6 +65,8 @@ internal sealed class GeminiRuntime(CancellationToken ct) : JobUiContext
         {
             ActivityVersion++;
             Calibration.Interrupt();
+            DragTiming = null;
+            ActionTiming = null;
             // 暂停会释放按键，恢复后必须重新识别地图，不能接着发送原拖动的剩余位移。
             bool interrupted = _holdingLeft;
             if (interrupted)
@@ -146,7 +157,7 @@ internal sealed class GeminiRuntime(CancellationToken ct) : JobUiContext
 
     internal override ImageRegion CaptureToRectArea()
     {
-        var image = CaptureWithRetry(() => TaskControl.CaptureGameImageNoRetry(Binding.Capture), EnsureActive, ct);
+        var image = CaptureWithRetry(() => TaskControl.CaptureGameImageNoRetry(Binding.Capture), EnsureActive, ct, DragTiming, ActionTiming);
         try
         {
             CheckBinding();
@@ -161,7 +172,8 @@ internal sealed class GeminiRuntime(CancellationToken ct) : JobUiContext
     }
 
     // 与宿主一致，首帧失败后再试三次。每次重试都核对暂停、取消和原窗口绑定。
-    internal static Mat CaptureWithRetry(Func<Mat?> capture, Action ensureActive, CancellationToken token)
+    internal static Mat CaptureWithRetry(Func<Mat?> capture, Action ensureActive, CancellationToken token,
+        GeminiDragTiming? learning = null, GeminiActionTiming? action = null)
     {
         for (int i = 0; i <= 3; i++)
         {
@@ -170,6 +182,8 @@ internal sealed class GeminiRuntime(CancellationToken ct) : JobUiContext
             Mat? frame = capture();
             if (frame is not null && !frame.Empty()) return frame;
             frame?.Dispose();
+            learning?.Invalidate();
+            action?.Invalidate();
             if (i is 1 or 2 && token.WaitHandle.WaitOne(30)) token.ThrowIfCancellationRequested();
         }
         throw new RetryException("尝试多次后截图失败");

@@ -8,12 +8,13 @@ internal sealed class GeminiTeleportSettings
     internal GeminiTeleportSettings(TpConfig config)
     {
         var gemini = config.Gemini;
-        OperationDelayScale = config.TeleportOperationDelayPercentage / 100d;
         lock (gemini.CalibrationLock)
         {
             ResetVersion = gemini.ResetVersion;
             Geometry = gemini.Geometry;
-            Policy = GeminiLearning.ForLevel(gemini.LearningLevel);
+            InputIntervalMultiplier = gemini.InputIntervalMultiplier;
+            LearningLevel = gemini.LearningLevel;
+            Policy = GeminiLearning.ForLevel(LearningLevel);
             Learning = Policy.Normalize(gemini.Learning);
             MinZoomLevel = gemini.MinZoomLevel;
             MaxZoomLevel = gemini.MaxZoomLevel;
@@ -34,6 +35,8 @@ internal sealed class GeminiTeleportSettings
         }
     }
 
+    internal int LearningLevel { get; }
+    internal bool LearningEnabled => GeminiLearning.Enabled(LearningLevel);
     internal GeminiGeometry Geometry { get; }
     internal GeminiLearning Policy { get; }
     internal GeminiLearningState Learning { get; }
@@ -64,8 +67,8 @@ internal sealed class GeminiTeleportSettings
     /// <summary>最小缩放等级（1.0~6.0，相邻传送点附近的最放大下限）。</summary>
     public double MinZoomLevel { get; }
 
-    /// <summary>传送整体操作延时档位，控制键鼠输入节奏。</summary>
-    public double OperationDelayScale { get; }
+    /// <summary>设置页原始倍率。学习状态按此匹配，创建操作间隔时才换算。</summary>
+    public double InputIntervalMultiplier { get; }
 
     /// <summary>传送整体识别延时档位，控制画面识别等待和超时。</summary>
     public double RecognitionDelayScale { get; }
@@ -100,5 +103,5 @@ internal sealed class GeminiTeleportSettings
         => double.IsFinite(value) ? System.Math.Clamp(value, MinDelayScale, MaxDelayScale) : DefaultDelayScale;
 
     internal GeminiDelayProfile CreateDelayProfile()
-        => GeminiDelayProfile.Create(OperationDelayScale, RecognitionDelayScale);
+        => GeminiDelayProfile.Create(InputIntervalMultiplier, RecognitionDelayScale);
 }

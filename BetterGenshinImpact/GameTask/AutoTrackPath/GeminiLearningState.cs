@@ -3,6 +3,13 @@ namespace BetterGenshinImpact.GameTask.AutoTrackPath;
 /// <summary>哈基米传送成功后一次性发布的统计快照。时间单位为毫秒，误差按 1080p 折算。</summary>
 public sealed record GeminiLearningState
 {
+    // 操作间隔换用新基准。旧版同倍率的等待、试调进度和待确认空窗均不沿用。
+    public GeminiDragTimingState? DragStepInterval { get; init; }
+    public GeminiDragTimingState? SliderInterval { get; init; }
+    public GeminiDragTimingState? ClickHoldInterval { get; init; }
+    public bool ClickHoldSilencePending { get; init; }
+    public GeminiDragTimingState? DragBeforeInterval { get; init; }
+    public GeminiDragTimingState? DragAfterInterval { get; init; }
     public int CompletionCount { get; init; }
     public double CompletionMs { get; init; }
     public double CompletionDeviationMs { get; init; }
