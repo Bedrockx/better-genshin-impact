@@ -321,6 +321,9 @@ public class AutoFightJsonTask : ISoloTask
                                 // 更快触发战斗结束检查（默认在切人前触发；开启"切人后再执行战斗结束检查"时改为切人后触发）
                                 var fightEndDetected = false;
 
+                                // 提前松开自动前进，覆盖切人前后的检查和切人重试。同角色连续动作不打断。
+                                _redArrow?.PrepareForAvatarSwitch(prevAvatarName, action.Character);
+
                                 // 切人前检查（默认时机）
                                 if (!_finishDetectConfig.CheckAfterSwitchAvatar)
                                 {
@@ -336,7 +339,7 @@ public class AutoFightJsonTask : ISoloTask
                                     // 切人中的脱困、复苏也要能接管上一个动作留下的索敌。
                                     using var switching = _redArrow is { Enabled: true } active
                                         ? active.TrackCommands(_redArrowCts) : null;
-                                    avatar.Switch();
+                                    avatar.SwitchCore(resumeForward: false);
                                     if (_redArrow?.Recovering == true) await StopRedArrowAsync();
                                     _currentAvatarName = action.Character;
                                 }
@@ -568,7 +571,7 @@ public class AutoFightJsonTask : ISoloTask
     {
         if (mode == "off")
         {
-            _redArrow?.SetMode("off");
+            _redArrow?.SetMode("off", beforeAction: true);
             _redArrowScope?.Dispose();
             _redArrowScope = null;
             if (!_lastRedArrowAim) return;
@@ -595,7 +598,7 @@ public class AutoFightJsonTask : ISoloTask
 
         // 低头等待期间可能暂停或切走窗口，首条宏也要等恢复。
         await control.WaitForInputAsync();
-        control.SetMode(mode);
+        control.SetMode(mode, beforeAction: true);
         _redArrowTask ??= Task.Run(() => RedArrowAimLoopAsync(token, control), token);
     }
 
@@ -649,16 +652,21 @@ public class AutoFightJsonTask : ISoloTask
                 : action.Character;
 
             var commands = CombatScriptParser.ParseLinePart(action.Action, character);
-            await SetRedArrowModeAsync(action.RedArrowAim);
+            // 新动作以 check 开头时，不能在切人结束和首条检查之间短暂按回前进键。
+            bool checkFirst = _taskParam.FightFinishDetectEnabled && commands.Count > 0 && commands[0].Method == Method.Check;
+            if (checkFirst) _redArrow?.PauseForward();
+            bool deferForward = checkFirst && action.RedArrowAim == "aimAndMove";
+            await SetRedArrowModeAsync(deferForward ? "aim" : action.RedArrowAim);
 
             // 执行前输出日志
             LogActionOnce(action.Name);
 
             using var commandScope = aim ? _redArrow?.TrackCommands(_redArrowCts) : null;
             CombatCommand? lastSubCmd = null;
-            foreach (var cmd in commands)
+            for (int i = 0; i < commands.Count; i++)
             {
                 if (_ct.IsCancellationRequested) break;
+                var cmd = commands[i];
 
                 // check 在命令分派时可能先切人。禁用检测时它不应打断前进。
                 bool check = cmd.Method == Method.Check && _taskParam.FightFinishDetectEnabled;
@@ -676,6 +684,11 @@ public class AutoFightJsonTask : ISoloTask
                     {
                         Logger.LogInformation("{Name} 检测到战斗结束", action.Name);
                         break;
+                    }
+                    if (deferForward && (i + 1 == commands.Count || commands[i + 1].Method != Method.Check))
+                    {
+                        _redArrow?.SetMode(action.RedArrowAim);
+                        deferForward = false;
                     }
                 }
             }
