@@ -30,10 +30,26 @@ public class RunnerContext : Singleton<RunnerContext>
     
     public TaskProgress.TaskProgress? taskProgress  { get; set; }
     
-    /// <summary>
-    /// 暂停逻辑
-    /// </summary>
-    public bool IsSuspend { get; set; }
+    // 低位表示暂停，进入与恢复各递增一次。一次原子写入同时发布状态和版本。
+    private int _pauseState;
+
+    /// <summary>跨过暂停或恢复的截图不能继续用于操作。</summary>
+    internal int PauseVersion => Volatile.Read(ref _pauseState);
+
+    /// <summary>当前任务是否暂停。快捷键和外部操作重复写入同一状态时不重复计数。</summary>
+    public bool IsSuspend
+    {
+        get => (PauseVersion & 1) != 0;
+        set
+        {
+            int current;
+            do
+            {
+                current = PauseVersion;
+                if (((current & 1) != 0) == value) return;
+            } while (Interlocked.CompareExchange(ref _pauseState, unchecked(current + 1), current) != current);
+        }
+    }
 
     /// <summary>
     /// 优先执行配置组

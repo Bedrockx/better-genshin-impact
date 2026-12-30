@@ -16,11 +16,65 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using  OpenCvSharp;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Runtime;
 
 namespace BetterGenshinImpact.GameTask.AutoFight
 {
     public static  class MoveForwardTask
     {
+        /// <summary>先让出红箭头的移动权，再把截图和实际移动一起交给后台。</summary>
+        internal static void Queue(Scalar scalarLower, Scalar scalarHigher, ILogger logger, CancellationToken ct) =>
+            RedArrowForward.QueueMovement(token => MoveForwardAsync(scalarLower, scalarHigher, logger, token), ct);
+
+        /// <summary>保留原来的方向和按住时长，取消或发键异常时也归还本次移动键。</summary>
+        internal static async Task<bool?> HoldAsync(IInputChannel input, CancellationToken ct, GIActions direction, GIActions? side = null)
+        {
+            bool primaryStarted = false;
+            bool sideStarted = false;
+
+            // 让键、取消、正常松键三条路径共用同一次归还，始终使用原输入通道。
+            void Release()
+            {
+                try
+                {
+                    if (primaryStarted) input.SimulateAction(direction, KeyType.KeyUp);
+                }
+                finally
+                {
+                    if (sideStarted) input.SimulateAction(side.GetValueOrDefault(), KeyType.KeyUp);
+                }
+            }
+
+            // 每次发键前检查，主键按下期间也可能暂停或失焦。
+            void PressPrimary()
+            {
+                primaryStarted = true;
+                input.SimulateAction(direction, KeyType.KeyDown);
+            }
+
+            void PressSide()
+            {
+                sideStarted = true;
+                input.SimulateAction(side.GetValueOrDefault(), KeyType.KeyDown);
+            }
+
+            try
+            {
+                if (!RedArrowForward.TryCheckInput(ct, direction, PressPrimary, Release)) return null;
+                if (side.HasValue && !RedArrowForward.TryCheckInput(ct, side.Value, PressSide, Release)) return null;
+                if (primaryStarted || sideStarted)
+                    await (RedArrowForward.CurrentAction?.WaitForCheckMovementAsync(ct) ?? Task.Delay(1000, ct));
+            }
+            finally
+            {
+                RedArrowForward.FinishCheckInput(Release);
+            }
+            return null;
+        }
+
+        // 单按后退也必须使用同一取帧依据和输入归属检查。
+        private static void StepBack(IInputChannel input, CancellationToken ct) =>
+            RedArrowForward.TryCheckInput(ct, GIActions.MoveBackward, () => input.SimulateAction(GIActions.MoveBackward));
 
         public static async Task ExecuteAsync(Scalar scalarLower, Scalar scalarHigher, ILogger logger, CancellationToken ct)
         {
@@ -29,7 +83,27 @@ namespace BetterGenshinImpact.GameTask.AutoFight
 
         public static Task<bool?> MoveForwardAsync(Scalar scalarLower, Scalar scalarHigher, ILogger logger, CancellationToken ct)
         {
+            if (RedArrowForward.ActiveRuntime is { } runtime)
+                return MoveAfterCheckAsync(runtime, scalarLower, scalarHigher, logger, ct);
+
             using var image2 = CaptureToRectArea();
+            return MoveAsync(image2, InputHub.Foreground, scalarLower, scalarHigher, logger, ct);
+        }
+
+        // 原截图重试会进入不带取消令牌的暂停等待。后台检查独立取帧，不能覆盖对准环的帧版本。
+        private static async Task<bool?> MoveAfterCheckAsync(GameRuntime runtime, Scalar lower, Scalar higher, ILogger logger, CancellationToken ct)
+        {
+            using var check = RedArrowForward.Create("off", runtime, ct);
+            var frame = await check.CaptureAsync(() => CaptureGameImageNoRetry(runtime.Capture));
+            Task<bool?> movement;
+            using (var content = new CaptureContent(frame, 0, 0))
+                movement = MoveAsync(content.CaptureRectArea, check.Input, lower, higher, logger, ct);
+            return await movement;
+        }
+
+        private static Task<bool?> MoveAsync(ImageRegion image2, IInputChannel input, Scalar scalarLower,
+            Scalar scalarHigher, ILogger logger, CancellationToken ct)
+        {
             using var imageCrop = image2.DeriveCrop(0, 0, image2.Width * 1570 / 1920, image2.Height * 970 / 1080);
             using Mat mask2 = OpenCvCommonHelper.Threshold(
                 imageCrop.SrcMat,
@@ -71,14 +145,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height <= 6)
                             {
                                 logger.LogInformation("敌人在左上，向前加向左移动");
-                                Task.Run(() =>
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyDown);
-                                    Task.Delay(1000, ct).Wait();
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyUp);
-                                }, ct);
+                                return HoldAsync(input, ct, GIActions.MoveForward, GIActions.MoveLeft);
                             }
                         }
                         else if (firstPixel.X > 1315 && firstPixel.Y < 800)
@@ -87,14 +154,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height <= 6)
                             {
                                 logger.LogInformation("敌人在右上，向前加向右移动");
-                                Task.Run(() =>
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveRight, KeyType.KeyDown);
-                                    Task.Delay(1000, ct).Wait();
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveRight, KeyType.KeyUp);
-                                }, ct);
+                                return HoldAsync(input, ct, GIActions.MoveForward, GIActions.MoveRight);
                             }
                         }
                         else if (firstPixel.X < 500 && firstPixel.Y > 800)
@@ -103,14 +163,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height <= 6)
                             {
                                 logger.LogInformation("敌人在左下，向后加向左移动");
-                                Task.Run(() =>
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyDown);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyDown);
-                                    Task.Delay(1000, ct).Wait();
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyUp);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyUp);
-                                }, ct);
+                                return HoldAsync(input, ct, GIActions.MoveBackward, GIActions.MoveLeft);
                             }
                         }
                         else if (firstPixel.X > 1315 && firstPixel.Y > 800)
@@ -119,14 +172,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height <= 6)
                             {
                                 logger.LogInformation("敌人在右下，向后加向右移动");
-                                Task.Run(() =>
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyDown);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveRight, KeyType.KeyDown);
-                                    Task.Delay(1000, ct).Wait();
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyUp);
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveRight, KeyType.KeyUp);
-                                }, ct);
+                                return HoldAsync(input, ct, GIActions.MoveBackward, GIActions.MoveRight);
                             }
                         }
                         else if (firstPixel.Y < 800)
@@ -135,12 +181,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height <= 6)
                             {
                                 logger.LogInformation("敌人在上方，向前移动");
-                                Task.Run(() =>
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                    Task.Delay(1000, ct).Wait();
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                                }, ct);
+                                return HoldAsync(input, ct, GIActions.MoveForward);
                             }
                         }
                         else if (firstPixel.Y > 800)
@@ -149,12 +190,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height <= 6)
                             {
                                 logger.LogInformation("敌人在下方，向后移动");
-                                Task.Run(() =>
-                                {
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyDown);
-                                    Task.Delay(1000, ct).Wait();
-                                    InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyUp);
-                                }, ct);
+                                return HoldAsync(input, ct, GIActions.MoveBackward);
                             }
                         }
                         else
@@ -162,12 +198,12 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             // 非上述区域且非中心区域，判断左右
                             if (firstPixel.X < 920 && height > 6)
                             {
-                                InputHub.Foreground.SimulateAction(GIActions.MoveBackward);
+                                StepBack(input, ct);
                                 logger.LogInformation("敌人在左侧，不移动");
                             }
                             else if (firstPixel.X > 920 && height > 6)
                             {
-                                InputHub.Foreground.SimulateAction(GIActions.MoveBackward);
+                                StepBack(input, ct);
                                 logger.LogInformation("敌人在右侧，不移动");
                             }
                         }
@@ -176,37 +212,27 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                     {
                         if (height > 6)
                         {
-                            InputHub.Foreground.SimulateAction(GIActions.MoveBackward);
+                            StepBack(input, ct);
                             logger.LogInformation("敌人在中心且高度大于6，不移动");
                         }
                         else if (firstPixel.X < 1315 && firstPixel.X > 500 && firstPixel.Y < 800 && height > 2)
                         {
                             logger.LogInformation("敌人在上方，向前移动");
-                            Task.Run(() =>
-                            {
-                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                Task.Delay(1000, ct).Wait();
-                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                            }, ct);
+                            return HoldAsync(input, ct, GIActions.MoveForward);
                         }
                         else if (firstPixel.X < 1315 && firstPixel.X > 500 && firstPixel.Y > 800 && height > 2)
                         {
                             logger.LogInformation("敌人在下方，向后移动");
-                            Task.Run(() =>
-                            {
-                                InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyDown);
-                                Task.Delay(1000, ct).Wait();
-                                InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyUp);
-                            }, ct);
+                            return HoldAsync(input, ct, GIActions.MoveBackward);
                         }
                         else if (height < 3)
                         {
-                            InputHub.Foreground.SimulateAction(GIActions.MoveBackward);
+                            StepBack(input, ct);
                             logger.LogInformation("敌人血量高度小于3，不移动");
                         }
                         else
                         {
-                            InputHub.Foreground.SimulateAction(GIActions.MoveBackward);
+                            StepBack(input, ct);
                             logger.LogInformation("不移动");
                         }
                     }
@@ -241,11 +267,13 @@ namespace BetterGenshinImpact.GameTask.AutoFight
             // Logger.LogInformation("开始寻找敌人 {Text} ...",adjustedX);
             
             int retryCount = isEndCheck? 1 : 0;
+            var control = RedArrowForward.CurrentAction;
 
             while (retryCount < 25+(int)(adjustedX / 5))
             {
                 int imageWidth;
                 int imageHeight;
+                var pause = control?.PauseVersion ?? default;
                 using (var image = CaptureToRectArea())
                 using (var imageCrop = image.DeriveCrop(0, 0, 1500, 900))
                 using (var mask = OpenCvCommonHelper.Threshold(imageCrop.SrcMat, bloodLower))
@@ -280,6 +308,10 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                                 }, ct);
                             }
+                            else if (control != null)
+                            {
+                                control.TapForwardTwice(pause);
+                            }
                             else
                             {
                                 InputHub.Foreground.SimulateAction(GIActions.MoveForward);
@@ -289,7 +321,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height > 2 && height < 7)
                             {
                                 // logger.LogInformation("画面内有找到敌人，尝试移动...");
-                                Task.Run(() => { MoveForwardTask.MoveForwardAsync(bloodLower, bloodLower, logger, ct); }, ct);
+                                MoveForwardTask.Queue(bloodLower, bloodLower, logger, ct);
                                 return false;
                             }
 
@@ -392,7 +424,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             if (height2 > 2 && height2 < 7)
                             {
                                 // logger.LogInformation("画面内有找到敌人，尝试移动...");
-                                Task.Run(() => { MoveForwardTask.MoveForwardAsync(bloodLower, bloodLower, logger, ct); }, ct);
+                                MoveForwardTask.Queue(bloodLower, bloodLower, logger, ct);
                                 return false;
                             }
 
