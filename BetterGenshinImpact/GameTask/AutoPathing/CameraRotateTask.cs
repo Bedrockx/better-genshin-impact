@@ -20,13 +20,19 @@ public class CameraRotateTask(CancellationToken ct)
     /// <param name="imageRegion"></param>
     /// <returns></returns>
     public float RotateToApproach(float targetOrientation, ImageRegion imageRegion)
-        => RotateToApproach(targetOrientation, imageRegion, null);
+        => RotateToApproach(targetOrientation, imageRegion, null, 0, false);
 
-    private float RotateToApproach(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition)
+    internal float RotateWhileWalking(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition, double frameTime)
+        => RotateToApproach(targetOrientation, imageRegion, transition, frameTime, true);
+
+    private float RotateToApproach(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition, double frameTime, bool walking)
     {
         var camera = CameraOrientation.Compute(imageRegion.SrcMat, out var confidence);
         var diff = GetRotationDifference(camera, targetOrientation);
-        transition?.BeforeRotation(diff);
+        if (!walking) transition?.BeforeRotation(diff);
+        // 大于 1080p 时，识别图可能经过缩放，按捕获层的原始尺寸核对环境。
+        var capture = imageRegion.Prev as GameCaptureRegion ?? imageRegion;
+        transition?.ObserveCamera(frameTime, camera, diff, confidence, walking, capture.Width, capture.Height, _dpi, ct);
         if (diff == 0)
         {
             return diff;
@@ -48,10 +54,13 @@ public class CameraRotateTask(CancellationToken ct)
             controlRatio = 2;
         }
 
-        if (transition?.CanSendInput(ct) == false) return diff;
+        if (!walking && transition?.CanSendInput(ct) == false) return diff;
         var movement = -controlRatio * diff;
-        var dx = transition?.GetRotationDx(movement, diff, confidence, _dpi) ?? (int)Math.Round(movement * _dpi);
+        var dx = !walking && transition != null
+            ? transition.GetRotationDx(movement, diff, confidence, _dpi)
+            : (int)Math.Round(movement * _dpi);
         InputHub.Foreground.Mouse.MoveMouseBy(dx, 0);
+        transition?.ObserveInput(dx, _dpi);
         return diff;
     }
 
@@ -81,9 +90,10 @@ public class CameraRotateTask(CancellationToken ct)
         while (!ct.IsCancellationRequested)
         {
             if (transition?.IsStale(ct) == true) return false;
+            var frameTime = RotationObservation.Now;
             using var screen = guarded == null ? CaptureToRectArea() : guarded.CaptureSingleFrame(ct);
             if (screen == null) return false;
-            var diff = RotateToApproach(targetOrientation, screen, transition);
+            var diff = RotateToApproach(targetOrientation, screen, transition, frameTime, false);
             if (transition?.IsStale(ct) == true) return false;
             if (Math.Abs(diff) < maxDiff)
             {

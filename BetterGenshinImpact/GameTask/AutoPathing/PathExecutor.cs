@@ -168,6 +168,7 @@ public partial class PathExecutor
         await Delay(100, ct);
         Navigation.WarmUp(task.Info.MapMatchMethod); // 提前加载地图特征点
 
+        using var rotationLearning = RotationGainSession.Open(Logger);
         foreach (var waypoints in waypointsList) // 按传送点分割的路径
         {
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
@@ -227,7 +228,7 @@ public partial class PathExecutor
                             {
                                 try
                                 {
-                                    transition = await MoveToCore(waypoint, transition, retrying ? null : task);
+                                    transition = await MoveToCore(waypoint, transition, retrying ? null : task, retrying ? null : rotationLearning);
                                 }
                                 catch (Exception ex) when (transition != null)
                                 {
@@ -776,7 +777,8 @@ public partial class PathExecutor
     public Task MoveTo(WaypointForTrack waypoint) => MoveToCore(waypoint, null);
 
     // 只为同段下一点创建交接。独立移动、重试与段尾都按原流程松开前进键。
-    private async Task<WaypointTransition?> MoveToCore(WaypointForTrack waypoint, WaypointTransition? transition, PathingTask? task = null)
+    private async Task<WaypointTransition?> MoveToCore(WaypointForTrack waypoint, WaypointTransition? transition, PathingTask? task = null,
+        RotationGainSession? rotationLearning = null)
     {
         var nextIndex = CurWaypoint.Item1 + 1;
         var next = task != null && nextIndex < CurWaypoints.Item2.Count ? CurWaypoints.Item2[nextIndex] : null;
@@ -795,7 +797,9 @@ public partial class PathExecutor
                 if (transition.IsStale(ct)) continue;
             }
             // 切人
-            await SwitchAvatar(PartyConfig.MainAvatarIndex, transition: transition);
+            var main = await SwitchAvatar(PartyConfig.MainAvatarIndex, transition: transition);
+            if (main == null && !string.IsNullOrEmpty(PartyConfig.MainAvatarIndex) && transition != null)
+                transition.RecoveryObserved = true;
             // 切人完成时刻：切人后有约1秒CD，期间无法切换到其他角色（用于生存位）
             switchAvatarTime = DateTime.UtcNow;
             (position, targetOrientation) = await LocateMoveStart(waypoint, transition);
@@ -851,7 +855,8 @@ public partial class PathExecutor
                 throw new RetryException("路径点执行超时，放弃整条路径");
             }
 
-            var frameVersion = keep ? RunnerContext.Instance.SuspendVersion : 0;
+            var frameVersion = keep || rotationLearning != null ? RunnerContext.Instance.SuspendVersion : 0;
+            var frameTime = RotationObservation.Now;
             using var screen = CaptureToRectArea();
 
             EndJudgment(screen);
@@ -870,12 +875,15 @@ public partial class PathExecutor
                  additionalTimeInMs = additionalTimeInMs + 1000;//当做起步补偿
              }
             var distance = Navigation.GetDistance(waypoint, position);
+            var validPosition = measured != default && measured == position && additionalTimeInMs == 0 &&
+                                double.IsFinite(distance) && distance <= 500;
+            if (!validPosition) transition?.DiscardLearning("定位异常");
             Debug.WriteLine($"接近目标点中，距离为{distance}");
             transition?.ObserveDistance(distance);
             if (distance < 4)
             {
                 var arrived = Stopwatch.GetTimestamp();
-                var version = keep ? frameVersion : RunnerContext.Instance.SuspendVersion;
+                var version = keep || rotationLearning != null ? frameVersion : RunnerContext.Instance.SuspendVersion;
                 Logger.LogDebug("到达路径点附近");
                 transition?.LogArrival(Logger, arrived, position, distance);
                 WaypointTransition? outgoing = null;
@@ -886,7 +894,7 @@ public partial class PathExecutor
                     {
                         outgoing = WaypointTransition.Create(PartyConfig.OptimizeWaypointSwitch, false, (arrived, version),
                             string.IsNullOrEmpty(task.FileName) ? task.Info.Name : task.FileName,
-                            CurWaypoints.Item1, nextIndex, waypoint, next, keepForwardAngle, CurWaypoints.Item2);
+                            CurWaypoints.Item1, nextIndex, waypoint, next, keepForwardAngle, CurWaypoints.Item2, validPosition ? rotationLearning : null);
                     }
 
                     if (keep && outgoing is { KeepRequested: true })
@@ -906,6 +914,7 @@ public partial class PathExecutor
                         outgoing?.MarkReleased(released);
                     }
                 }
+                transition?.FinishLearning(validPosition, ct);
                 return outgoing;
             }
 
@@ -975,6 +984,7 @@ public partial class PathExecutor
 
                             Logger.LogWarning("疑似卡死，尝试脱离...");
 
+                            transition?.DiscardLearning("脱困");
                             //调用脱困代码，由TrapEscaper接管移动
                             await _trapEscaper.RotateAndMove();
                             await _trapEscaper.MoveTo(waypoint);
@@ -993,7 +1003,7 @@ public partial class PathExecutor
             // 旋转视角
             targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
             //执行旋转
-            var diff = _rotateTask.RotateToApproach(targetOrientation, screen);
+            var diff = _rotateTask.RotateWhileWalking(targetOrientation, screen, transition, frameTime);
             // 进入MoveTo超过2秒且至少5帧后才启用旋转纠正（绕过起步阶段的抖动）
             if ((DateTime.UtcNow - moveToStartTime).TotalSeconds > 2 && num >= 5)
             {
@@ -1015,6 +1025,7 @@ public partial class PathExecutor
                 if (consecutiveRotationCountBeyondAngle >= 3
                     && (DateTime.UtcNow - beyondAngleStartTime).TotalSeconds > 2)
                 {
+                    transition?.DiscardLearning("纠偏");
                     transition?.RecordCorrection();
                     // 松W键，站定好转向，转完重新按下W继续走
                     ReleaseMovementForward(transition, "转向纠偏");
@@ -1028,7 +1039,9 @@ public partial class PathExecutor
             }
 
             // 赶路逻辑（使用角色技能加速赶路）
+            var watch = transition?.BeginHurryWatch(InputHub.Foreground);
             var hurryOnResult = await TryHurryOnAsync(diff, waypoint, distance, screen, num, hurryOnState);
+            if (watch is { } before) transition!.EndHurryWatch(before, InputHub.Foreground, hurryOnResult);
             if (hurryOnResult)
             {
                 // continue 会跳过底部 await Delay(...)，
@@ -1132,6 +1145,7 @@ public partial class PathExecutor
             {
                 if ((DateTime.UtcNow - _useGadgetLastUseTime).TotalMilliseconds > PartyConfig.UseGadgetIntervalMs)
                 {
+                    transition?.DiscardLearning("小道具");
                     InputHub.Foreground.SimulateAction(GIActions.QuickUseGadget);
                     _useGadgetLastUseTime = DateTime.UtcNow;
                 }
