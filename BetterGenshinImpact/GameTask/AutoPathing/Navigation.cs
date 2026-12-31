@@ -42,6 +42,15 @@ public class Navigation
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);
     }
 
+    internal static NavigationInstance.PositionMatch MatchPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
+    {
+        var capturedAt = DateTime.UtcNow;
+        using var colorMat = new Mat(imageRegion.SrcMat, MapAssets.Get(imageRegion).MimiMapRect);
+        return _instance.MatchPosition(colorMat, MapManager.GetMap(mapName, mapMatchMethod), capturedAt);
+    }
+
+    internal static void AcceptPosition(in NavigationInstance.PositionMatch match) => _instance.AcceptPosition(match);
+
     /// <summary>
     /// 稳定获取当前位置坐标，优先使用全地图匹配，适用于不需要高效率但需要高稳定性的场景
     /// </summary>

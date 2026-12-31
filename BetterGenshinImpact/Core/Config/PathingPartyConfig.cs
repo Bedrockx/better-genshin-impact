@@ -225,6 +225,19 @@ public partial class PathingPartyConfig : ObservableObject
     [ObservableProperty]
     private string _travelMode = "精准靠近";
 
+    // 在普通途经点之间缩短行走位检查后的等待。
+    [ObservableProperty]
+    private bool _optimizeWaypointSwitch = false;
+
+    // 路线转角和实际视角偏差都小于该值时才允许保持前进，0 表示关闭。
+    [ObservableProperty]
+    private int _keepForwardAngle = 0;
+
+    partial void OnKeepForwardAngleChanged(int value)
+    {
+        _keepForwardAngle = Math.Clamp(value, 0, 180);
+    }
+
     /// <summary>
     /// 接近节点时切人步行
     /// </summary>

@@ -171,8 +171,10 @@ public partial class PathExecutor
         foreach (var waypoints in waypointsList) // 按传送点分割的路径
         {
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
+            var retrying = false;
             for (var i = 0; i < RetryTimes; i++)
             {
+                WaypointTransition? transition = null;
                 try
                 {
                     await ResolveAnomalies(); // 异常场景处理
@@ -187,7 +189,9 @@ public partial class PathExecutor
                     {
                         CurWaypoint = (waypoints.FindIndex(wps => wps == waypoint), waypoint);
                         TryCloseSkipOtherOperations();
-                        await RecoverWhenLowHp(waypoint); // 低血量恢复
+                        if (transition is { Holding: true } && !transition.CanSendInput(ct))
+                            await transition.BeginAttemptAsync(ct);
+                        await RecoverWhenLowHp(waypoint, transition); // 低血量恢复
 
                         if (waypoint.Type == WaypointType.Teleport.Code)
                         {
@@ -221,7 +225,15 @@ public partial class PathExecutor
                             }
                             else if (waypoint.Action != ActionEnum.UpDownGrabLeaf.Code)
                             {
-                                await MoveTo(waypoint);
+                                try
+                                {
+                                    transition = await MoveToCore(waypoint, transition, retrying ? null : task);
+                                }
+                                catch (Exception ex) when (transition != null)
+                                {
+                                    transition.LogAborted(Logger, ex);
+                                    throw;
+                                }
                             }
 
                             await BeforeMoveCloseToTarget(waypoint);
@@ -284,6 +296,7 @@ public partial class PathExecutor
                 }
                 catch (RetryException retryException)
                 {
+                    retrying = true;
                     StartSkipOtherOperations();
                     Logger.LogWarning(retryException.Message);
                 }
@@ -291,13 +304,15 @@ public partial class PathExecutor
                 {
                     //特殊情况下，重试不消耗次数
                     i--;
+                    retrying = true;
                     StartSkipOtherOperations();
                     Logger.LogWarning(retryException.Message);
                 }
                 finally
                 {
                     // 不管咋样，松开所有按键
-                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
+                    if (transition is { KeepRequested: true }) transition.ReleaseForward("中断");
+                    else InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
                     InputHub.Foreground.Mouse.RightButtonUp();
                     InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyUp);
                 }
@@ -628,7 +643,7 @@ public partial class PathExecutor
         return false;
     }
 
-    private async Task RecoverWhenLowHp(WaypointForTrack waypoint)
+    private async Task RecoverWhenLowHp(WaypointForTrack waypoint, WaypointTransition? transition)
     {
         var timing = PartyConfig.RecoverTiming;
         if (timing == RecoverTiming.Never)
@@ -641,14 +656,23 @@ public partial class PathExecutor
             return;
         }
 
-        using var region = CaptureToRectArea();
-        if (Bv.CurrentAvatarIsLowHp(region) && !(await TryPartyHealing() && Bv.CurrentAvatarIsLowHp(region)))
+        var frame = transition == null ? CaptureToRectArea() : transition.Capture(ct);
+        while (frame == null)
+        {
+            await transition!.BeginAttemptAsync(ct);
+            frame = transition.Capture(ct);
+        }
+        using var region = frame;
+        var lowHp = Bv.CurrentAvatarIsLowHp(region);
+        if (lowHp && transition != null) transition.RecoveryObserved = true;
+        if (lowHp && transition is { GuardCapture: true } && !transition.BeforeOtherAction(ct)) return;
+        if (lowHp && !(await TryPartyHealing() && Bv.CurrentAvatarIsLowHp(region)))
         {
             Logger.LogInformation("当前角色血量过低，去七天神像恢复");
             await TpStatueOfTheSeven();
             throw new RetryException("回血完成后重试路线");
         }
-        else if (Bv.ClickIfInReviveModal(region))
+        else if (Bv.ClickIfInReviveModal(region, transition is { GuardCapture: true } ? () => transition.BeforeOtherAction(ct) : null))
         {
             await Bv.WaitForMainUi(ct); // 等待主界面加载完成
             Logger.LogInformation("复苏完成");
@@ -749,24 +773,56 @@ public partial class PathExecutor
 
     public DateTime moveToStartTime;
 
-    public async Task MoveTo(WaypointForTrack waypoint)
-    {
-        // 切人
-        await SwitchAvatar(PartyConfig.MainAvatarIndex);
-        // 切人完成时刻：切人后有约1秒CD，期间无法切换到其他角色（用于生存位）
-        var switchAvatarTime = DateTime.UtcNow;
+    public Task MoveTo(WaypointForTrack waypoint) => MoveToCore(waypoint, null);
 
+    // 只为同段下一点创建交接。独立移动、重试与段尾都按原流程松开前进键。
+    private async Task<WaypointTransition?> MoveToCore(WaypointForTrack waypoint, WaypointTransition? transition, PathingTask? task = null)
+    {
+        var nextIndex = CurWaypoint.Item1 + 1;
+        var next = task != null && nextIndex < CurWaypoints.Item2.Count ? CurWaypoints.Item2[nextIndex] : null;
+        var keepForwardAngle = PartyConfig.KeepForwardAngle;
+        var keep = next != null && keepForwardAngle > 0 && WaypointTransition.CanKeepForwardAt(waypoint, next);
+        transition?.StartCheck();
+        DateTime switchAvatarTime;
         Point2f position;
-        int additionalTimeInMs;
-        using (var initialScreen = CaptureToRectArea())
+        int targetOrientation;
+        // 跨暂停或失焦的判断只在当前途经点重做，不消耗路线重试次数。
+        while (true)
         {
-            (position, additionalTimeInMs) = await GetPositionAndTime(initialScreen, waypoint);
+            if (transition is { Guarded: true })
+            {
+                await transition.BeginAttemptAsync(ct);
+                if (transition.IsStale(ct)) continue;
+            }
+            // 切人
+            await SwitchAvatar(PartyConfig.MainAvatarIndex, transition: transition);
+            // 切人完成时刻：切人后有约1秒CD，期间无法切换到其他角色（用于生存位）
+            switchAvatarTime = DateTime.UtcNow;
+            (position, targetOrientation) = await LocateMoveStart(waypoint, transition);
+            if (transition?.IsStale(ct) == true) continue;
+            if (transition is { SharedWait: true }) switchAvatarTime = DateTime.UtcNow;
+
+            Logger.LogDebug("粗略接近途经点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
+            transition?.RecordStart(position, Navigation.GetDistance(waypoint, position));
+            transition?.StartRotation();
+            await WaitUntilRotatedTo(targetOrientation, 5, transition);
+            transition?.EndRotation();
+            if (transition is { KeepRequested: true })
+            {
+                if (!transition.ResumeForward(InputHub.Foreground, GIActions.MoveForward.ToActionKey().ToVK(), ct)) continue;
+                moveToStartTime = DateTime.UtcNow;
+            }
+            else
+            {
+                if (transition?.CanSendInput(ct) == false) continue;
+                moveToStartTime = DateTime.UtcNow;
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+            }
+            transition?.Log(Logger, PartyConfig.MainAvatarIndex, targetOrientation);
+            break;
         }
-        var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
-        Logger.LogDebug("粗略接近途经点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
-        await WaitUntilRotatedTo(targetOrientation, 5);
-        moveToStartTime = DateTime.UtcNow;
-        var lastPositionRecord = DateTime.UtcNow;
+
+        var lastPositionRecord = moveToStartTime;
         var fastMode = false;
         var prevPositions = new List<Point2f>();
         var fastModeColdTime = DateTime.MinValue;
@@ -776,17 +832,16 @@ public partial class PathExecutor
         DateTime beyondAngleStartTime = DateTime.MinValue;
         var hurryOnState = new HurryOnState();
 
-        // 按下w，一直走
-        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
         // 赶路帧间隔：始终使用配置值（5-150 钳制），不依赖是否配置赶路角色（空选也可用）
         // 选瓦雷莎时钳制上限 50ms：夜魂疾冲的 E 窗口检测依赖高频帧，间隔再大也不生效
         var hurryFrameIntervalUpper = _hurryOnAvatar == "瓦雷莎" ? 50 : 150;
         var hurryFrameInterval = Math.Clamp(PartyConfig.HurryOnFrameInterval, 5, hurryFrameIntervalUpper);
         while (!ct.IsCancellationRequested)
         {
-            if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+            if (!EnsureForward(transition))
             {
-                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                await transition!.BeginAttemptAsync(ct);
+                continue;
             }
 
             num++;
@@ -796,27 +851,62 @@ public partial class PathExecutor
                 throw new RetryException("路径点执行超时，放弃整条路径");
             }
 
+            var frameVersion = keep ? RunnerContext.Instance.SuspendVersion : 0;
             using var screen = CaptureToRectArea();
 
             EndJudgment(screen);
 
             // position = await GetPosition(screen, waypoint);
-             (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint);
+            var measured = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+             (position, int additionalTimeInMs) = await ResolvePosition(screen, waypoint, measured);
              if (additionalTimeInMs>0)
              {
-                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (!EnsureForward(transition))
                  {
-                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                     await transition!.BeginAttemptAsync(ct);
+                     continue;
                  }
 
                  additionalTimeInMs = additionalTimeInMs + 1000;//当做起步补偿
              }
             var distance = Navigation.GetDistance(waypoint, position);
             Debug.WriteLine($"接近目标点中，距离为{distance}");
+            transition?.ObserveDistance(distance);
             if (distance < 4)
             {
+                var arrived = Stopwatch.GetTimestamp();
+                var version = keep ? frameVersion : RunnerContext.Instance.SuspendVersion;
                 Logger.LogDebug("到达路径点附近");
-                break;
+                transition?.LogArrival(Logger, arrived, position, distance);
+                WaypointTransition? outgoing = null;
+                var held = false;
+                try
+                {
+                    if (next != null && task != null)
+                    {
+                        outgoing = WaypointTransition.Create(PartyConfig.OptimizeWaypointSwitch, false, (arrived, version),
+                            string.IsNullOrEmpty(task.FileName) ? task.Info.Name : task.FileName,
+                            CurWaypoints.Item1, nextIndex, waypoint, next, keepForwardAngle, CurWaypoints.Item2);
+                    }
+
+                    if (keep && outgoing is { KeepRequested: true })
+                    {
+                        var input = InputHub.Foreground;
+                        var key = GIActions.MoveForward.ToActionKey().ToVK();
+                        held = transition?.CanTransferForward(input, key) != false
+                               && outgoing.TryKeepForward(measured != default && measured == position && additionalTimeInMs == 0,
+                                   input, key, ct);
+                    }
+                }
+                finally
+                {
+                    if (!held)
+                    {
+                        var released = ReleaseMovementForward(transition, "到点");
+                        outgoing?.MarkReleased(released);
+                    }
+                }
+                return outgoing;
             }
 
             if (distance > 500)
@@ -888,7 +978,11 @@ public partial class PathExecutor
                             //调用脱困代码，由TrapEscaper接管移动
                             await _trapEscaper.RotateAndMove();
                             await _trapEscaper.MoveTo(waypoint);
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                            if (!ResumeMovementForward(transition))
+                            {
+                                await transition!.BeginAttemptAsync(ct);
+                                continue;
+                            }
                             Logger.LogInformation("卡死脱离结束");
                             continue;
                         }
@@ -921,10 +1015,15 @@ public partial class PathExecutor
                 if (consecutiveRotationCountBeyondAngle >= 3
                     && (DateTime.UtcNow - beyondAngleStartTime).TotalSeconds > 2)
                 {
+                    transition?.RecordCorrection();
                     // 松W键，站定好转向，转完重新按下W继续走
-                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                    ReleaseMovementForward(transition, "转向纠偏");
                     await WaitUntilRotatedTo(targetOrientation, 2);
-                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                    if (!ResumeMovementForward(transition))
+                    {
+                        await transition!.BeginAttemptAsync(ct);
+                        continue;
+                    }
                 }
             }
 
@@ -998,7 +1097,7 @@ public partial class PathExecutor
                     if (s < 1)
                     {
                         Logger.LogWarning("元素战技冷却时间设置太短，不执行！");
-                        return;
+                        return default;
                     }
 
                     var ms = s * 1000;
@@ -1042,7 +1141,34 @@ public partial class PathExecutor
         }
 
         // 抬起w键
+        ReleaseMovementForward(transition, "取消");
+        return null;
+    }
+
+    // 即使改绑时已抬起旧键，也不能按最新映射抬起本段从未按下的键。
+    private static bool ReleaseMovementForward(WaypointTransition? transition, string reason)
+    {
+        if (transition is { KeepRequested: true }) return transition.ReleaseForward(reason);
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        return true;
+    }
+
+    private bool ResumeMovementForward(WaypointTransition? transition)
+    {
+        if (transition is { KeepRequested: true })
+            return transition.ResumeForward(InputHub.Foreground, GIActions.MoveForward.ToActionKey().ToVK(), ct);
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        return true;
+    }
+
+    private bool EnsureForward(WaypointTransition? transition)
+    {
+        var input = InputHub.Foreground;
+        var key = GIActions.MoveForward.ToActionKey().ToVK();
+        if (transition is { KeepRequested: true })
+            return transition.EnsureForward(input, key, ct);
+        if (!input.IsKeyDown(key)) input.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        return true;
     }
 
     private async Task UseElementalSkill()
@@ -1181,7 +1307,7 @@ public partial class PathExecutor
         }
     }
 
-    private async Task<Avatar?> SwitchAvatar(string index, bool needSkill = false)
+    private async Task<Avatar?> SwitchAvatar(string index, bool needSkill = false, WaypointTransition? transition = null)
     {
         if (string.IsNullOrEmpty(index))
         {
@@ -1189,20 +1315,29 @@ public partial class PathExecutor
         }
 
         var avatar = _combatScenes?.SelectAvatar(int.Parse(index));
-        if (avatar == null) return null;
+        if (avatar == null)
+        {
+            transition?.ReleaseForward("角色缺失");
+            return null;
+        }
         if (needSkill && !avatar.IsSkillReady())
         {
             Logger.LogInformation("角色{Name}技能未冷却，跳过。", avatar.Name);
             return null;
         }
 
-        var success = avatar.TrySwitch(5);//多切换一次，否则如果切人纠正要等下一个循环
+        Func<bool>? canSwitch = transition is { Guarded: true } ? () => transition.CanSendInput(ct) : null;
+        Func<bool>? beforeAction = transition is { GuardCapture: true } ? () => transition.BeforeOtherAction(ct) : null;
+        Func<ImageRegion?>? capture = transition is { GuardCapture: true } ? () => transition.Capture(ct) : null;
+        var success = avatar.TrySwitch(5, out var input, canSwitch, beforeAction, capture);//多切换一次，否则如果切人纠正要等下一个循环
+        if (transition != null) await transition.AfterCheckAsync(success, input, ct);
         if (success)
         {
-            await Delay(100, ct);
+            if (transition == null) await Delay(WaypointTransition.SwitchDelayMs, ct);
             return avatar;
         }
 
+        if (transition?.IsStale(ct) == true) return null;
         Logger.LogInformation("尝试切换角色{Name}失败！", avatar.Name);
         return null;
     }
@@ -1270,10 +1405,49 @@ public partial class PathExecutor
     }
     //
     public bool GetPositionAndTimeSuspendFlag = false;
-    private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(ImageRegion imageRegion, WaypointForTrack waypoint)
+    private async Task<(Point2f Position, int Orientation)> LocateMoveStart(WaypointForTrack waypoint, WaypointTransition? transition)
     {
-        
-        var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
+        if (transition == null)
+        {
+            using var screen = CaptureToRectArea();
+            var position = await GetPosition(screen, waypoint);
+            return (position, Navigation.GetTargetOrientation(waypoint, position));
+        }
+
+        // 只有切人等待内的异常帧需要补截。第二帧仍异常时沿用原来的定位补救策略。
+        while (true)
+        {
+            if (transition.IsStale(ct))
+            {
+                await transition.FinishPositionAsync(false, ct);
+                return default;
+            }
+            var start = Stopwatch.GetTimestamp();
+            using var screen = transition.Capture(ct);
+            if (screen == null) return default;
+            var captured = Stopwatch.GetTimestamp();
+            var match = transition.Guarded ? Navigation.MatchPosition(screen, waypoint.MapName, waypoint.MapMatchMethod) : default;
+            var position = transition.Guarded ? match.Point : Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+            var abnormal = position == default || Navigation.GetDistance(waypoint, position) > 500;
+            var matched = Stopwatch.GetTimestamp();
+            var orientation = abnormal ? 0 : Navigation.GetTargetOrientation(waypoint, position);
+            transition.RecordPosition(start, captured, matched, Stopwatch.GetTimestamp(), abnormal);
+
+            // 先补足剩余时间，再允许异常处理开图、点击或使用上次坐标。
+            var refresh = await transition.FinishPositionAsync(abnormal, ct);
+            if (transition.IsStale(ct)) return default;
+            if (refresh) continue;
+            if (transition.Guarded && !abnormal) Navigation.AcceptPosition(match);
+            (position, _) = await ResolvePosition(screen, waypoint, position);
+            return (position, abnormal ? Navigation.GetTargetOrientation(waypoint, position) : orientation);
+        }
+    }
+
+    private Task<(Point2f point, int additionalTimeInMs)> GetPositionAndTime(ImageRegion imageRegion, WaypointForTrack waypoint)
+        => ResolvePosition(imageRegion, waypoint, Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod));
+
+    private async Task<(Point2f point, int additionalTimeInMs)> ResolvePosition(ImageRegion imageRegion, WaypointForTrack waypoint, Point2f position)
+    {
         int time = 0;
         if (position == new Point2f())
         {
@@ -1344,14 +1518,15 @@ public partial class PathExecutor
         return (position,time);
     }
 
-    private async Task WaitUntilRotatedTo(int targetOrientation, int maxDiff)
+    private async Task WaitUntilRotatedTo(int targetOrientation, int maxDiff, WaypointTransition? transition = null)
     {
-        if (await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff))
+        if (await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff, transition) || transition?.IsStale(ct) == true)
         {
             return;
         }
+        transition?.ReleaseForward("转向超时");
         await ResolveAnomalies();
-        await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff);
+        await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff, transition);
     }
 
     /**

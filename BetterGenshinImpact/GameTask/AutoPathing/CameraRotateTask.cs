@@ -20,10 +20,13 @@ public class CameraRotateTask(CancellationToken ct)
     /// <param name="imageRegion"></param>
     /// <returns></returns>
     public float RotateToApproach(float targetOrientation, ImageRegion imageRegion)
+        => RotateToApproach(targetOrientation, imageRegion, null);
+
+    private float RotateToApproach(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition)
     {
-        var cao = CameraOrientation.Compute(imageRegion.SrcMat);
-        var diff = (cao - targetOrientation + 180) % 360 - 180;
-        diff += diff < -180 ? 360 : 0;
+        var camera = CameraOrientation.Compute(imageRegion.SrcMat, out var confidence);
+        var diff = GetRotationDifference(camera, targetOrientation);
+        transition?.BeforeRotation(diff);
         if (diff == 0)
         {
             return diff;
@@ -45,8 +48,17 @@ public class CameraRotateTask(CancellationToken ct)
             controlRatio = 2;
         }
 
-        InputHub.Foreground.Mouse.MoveMouseBy((int)Math.Round(-controlRatio * diff * _dpi), 0);
+        if (transition?.CanSendInput(ct) == false) return diff;
+        var movement = -controlRatio * diff;
+        var dx = transition?.GetRotationDx(movement, diff, confidence, _dpi) ?? (int)Math.Round(movement * _dpi);
+        InputHub.Foreground.Mouse.MoveMouseBy(dx, 0);
         return diff;
+    }
+
+    internal static float GetRotationDifference(float cameraOrientation, float targetOrientation)
+    {
+        var diff = (cameraOrientation - targetOrientation + 180) % 360 - 180;
+        return diff < -180 ? diff + 360 : diff;
     }
 
     /// <summary>
@@ -56,14 +68,24 @@ public class CameraRotateTask(CancellationToken ct)
     /// <param name="maxDiff">最大误差</param>
     /// <param name="maxTryTimes">最大尝试次数（超时时间）</param>
     /// <returns></returns>
-    public async Task<bool> WaitUntilRotatedTo(int targetOrientation, int maxDiff, int maxTryTimes = 50)
+    public Task<bool> WaitUntilRotatedTo(int targetOrientation, int maxDiff, int maxTryTimes = 50)
+        => WaitUntilRotatedTo(targetOrientation, maxDiff, null, maxTryTimes);
+
+    internal async Task<bool> WaitUntilRotatedTo(int targetOrientation, int maxDiff, WaypointTransition? transition, int maxTryTimes = 50)
     {
+        // 以本次转向开始时的状态为准，因大转角松键后仍须能取消取图和等待。
+        var guarded = transition is { GuardCapture: true } ? transition : null;
+        transition?.BeginRotationAttempt();
         bool isSuccessful = false;
         int count = 0;
         while (!ct.IsCancellationRequested)
         {
-            using var screen = CaptureToRectArea();
-            if (Math.Abs(RotateToApproach(targetOrientation, screen)) < maxDiff)
+            if (transition?.IsStale(ct) == true) return false;
+            using var screen = guarded == null ? CaptureToRectArea() : guarded.CaptureSingleFrame(ct);
+            if (screen == null) return false;
+            var diff = RotateToApproach(targetOrientation, screen, transition);
+            if (transition?.IsStale(ct) == true) return false;
+            if (Math.Abs(diff) < maxDiff)
             {
                 isSuccessful = true;
                 break;
@@ -75,7 +97,11 @@ public class CameraRotateTask(CancellationToken ct)
                 break;
             }
 
-            await Delay(50, ct);
+            // 保持前进时不能在旧等待中阻塞到恢复焦点才松键。下一次输入前会复核绑定窗口。
+            if (guarded != null)
+                await Task.Delay(50, ct);
+            else
+                await Delay(50, ct);
             count++;
         }
         return isSuccessful;

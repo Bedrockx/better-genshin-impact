@@ -270,6 +270,9 @@ public static partial class Bv
     /// <param name="region"></param>
     /// <returns></returns>
     public static bool ClickIfInReviveModal(ImageRegion region)
+        => ClickIfInReviveModal(region, null);
+
+    internal static bool ClickIfInReviveModal(ImageRegion region, Func<bool>? beforeClick)
     {
         var list = region.FindMulti(new RecognitionObject
         {
@@ -281,6 +284,7 @@ public static partial class Bv
         using var r = list.FirstOrDefault(r => r.Text.Contains(revival));
         if (r != null)
         {
+            if (beforeClick?.Invoke() == false) return false;
             r.Click();
             return true;
         }

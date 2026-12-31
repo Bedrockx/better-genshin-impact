@@ -46,9 +46,11 @@ public class CombatScenes : IDisposable
 
     private int _lastTrySwitchTargetIndex = -1;
 
+    internal bool HasTrySwitchTargetChanged(int targetIndex) => _lastTrySwitchTargetIndex != targetIndex;
+
     internal bool UpdateTrySwitchTarget(int targetIndex)
     {
-        var targetChanged = _lastTrySwitchTargetIndex != targetIndex;
+        var targetChanged = HasTrySwitchTargetChanged(targetIndex);
         _lastTrySwitchTargetIndex = targetIndex;
         return targetChanged;
     }

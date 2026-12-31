@@ -39,6 +39,32 @@ public class NavigationInstance
         return p;
     }
 
+    internal readonly record struct PositionMatch(Point2f Point, DateTime CapturedAt,
+        SceneBaseMapByTemplateMatch? Template, SceneBaseMapByTemplateMatch.MatchResult Result);
+
+    internal PositionMatch MatchPosition(Mat colorMat, ISceneMap map, DateTime capturedAt)
+    {
+        if (map is SceneBaseMapByTemplateMatch template)
+        {
+            var result = template.MatchMiniMap(colorMat, _prevX, _prevY);
+            var point = result.IsSuccess(2) ? template.ConvertGenshinMapCoordinatesToImageCoordinates(result.MapPos) : default;
+            return new PositionMatch(point, capturedAt, template, result);
+        }
+
+        return new PositionMatch(map.GetMiniMapPosition(colorMat, _prevX, _prevY), capturedAt, null, default);
+    }
+
+    // 只采纳有效且比共享参照更新的帧。等待期间不暂写、回滚共享状态。
+    internal void AcceptPosition(in PositionMatch match)
+    {
+        if (match.Point == default || match.CapturedAt <= _captureTime) return;
+        if (match.Template != null) match.Template.PrevSuccessResult = match.Result;
+        (_prevX, _prevY) = (match.Point.X, match.Point.Y);
+        _captureTime = match.CapturedAt;
+        WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<object>(typeof(Navigation),
+            "SendCurrentPosition", new object(), match.Point));
+    }
+
     /// <summary>
     /// 稳定获取当前位置坐标，优先使用全地图匹配，适用于不需要高效率但需要高稳定性的场景
     /// </summary>
