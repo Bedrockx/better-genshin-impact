@@ -3095,9 +3095,10 @@ internal sealed class GeminiTpTask
             await _runtime.Delay(_delays.ReturnMainUiPostDelayMs, _ct);
             if (!await TryToOpenBigMapUiAsync(retryCount, mapName, diagnostics, onOpened))
             {
+                if (!_settings.UseFastOpenMap) diagnostics.LogOpenFailure(_logger, 0);
                 throw new RetryException(_settings.UseFastOpenMap
                     ? "快速开图失败，请检查按键绑定中「打开聊天框」和「打开地图」的设置是否与原神游戏一致！"
-                    : "打开大地图失败，请检查按键绑定中「打开地图」按键设置是否和原神游戏中一致！");
+                    : "未确认进入大地图，详见 [GeminiOpen] 按键与画面记录。");
             }
         }
     }
@@ -3124,6 +3125,14 @@ internal sealed class GeminiTpTask
         return await waitForSlider() ? InitialMapState.Ready : InitialMapState.SliderTimeout;
     }
 
+    // 开图动画中设置按钮可能先于缩放滑块出现。
+    private static bool MapSettingsVisible(ImageRegion frame)
+    {
+        if (!GeminiVision.HasPixels(frame)) return false;
+        using var button = frame.Find(RecognitionAssets.Get("QuickTeleport", "MapSettingsButton", frame));
+        return button?.IsExist() == true;
+    }
+
     private async Task<InitialMapState> InspectInitialMapAsync(
         int renderToleranceMs, Action<ImageRegion, double?>? onOpened, BigMapOpenDiagnostics diagnostics)
     {
@@ -3132,9 +3141,7 @@ internal sealed class GeminiTpTask
         using (var frame = _runtime.CaptureToRectArea())
         {
             sliderReady = TryInspectOpenedMapFrame(frame, onOpened, diagnostics);
-            using var settings = !sliderReady && GeminiVision.HasPixels(frame)
-                ? frame.Find(RecognitionAssets.Get("QuickTeleport", "MapSettingsButton", frame)) : null;
-            mapVisible = sliderReady || settings?.IsExist() == true;
+            mapVisible = sliderReady || MapSettingsVisible(frame);
             diagnostics.InspectInitialFrame(mapVisible);
         }
 
@@ -3159,6 +3166,7 @@ internal sealed class GeminiTpTask
         var initial = await InspectInitialMapAsync(renderToleranceMs, onOpened, diagnostics);
         if (initial == InitialMapState.SliderTimeout)
         {
+            _logger.LogWarning("[GeminiOpen] 已识别地图设置按钮，等待缩放滑块超时");
             return false;
         }
 
@@ -3204,6 +3212,7 @@ internal sealed class GeminiTpTask
 
         const int maxPress = 16;
         int pressCount = 0;
+        int noResponse = 0;
         while (pressCount < maxPress)
         {
             PressOpenMap(diagnostics);
@@ -3212,20 +3221,23 @@ internal sealed class GeminiTpTask
             var (inBigMap, leftMainUi) = await ProbeBigMapAfterPressAsync(swallowProbeMs, onOpened, diagnostics);
             if (!inBigMap && !leftMainUi)
             {
-                if (pressCount == maxPress)
+                // 连续无响应时，每次多等一个探测周期，相应减半补按次数。
+                if (++noResponse >= maxPress / 2 || pressCount == maxPress)
                 {
-                    _logger.LogWarning("尝试 {PressCount} 次仍未打开大地图", pressCount);
+                    _logger.LogWarning("[GeminiOpen] 已请求开图 {Count} 次，最后一次仍只看到主界面", pressCount);
+                    return false;
                 }
 
                 continue;
             }
 
+            noResponse = 0;
             if (!inBigMap && !await WaitForBigMapUiOrTimeoutAsync(renderToleranceMs, onOpened, diagnostics))
             {
                 using var raEnd = _runtime.CaptureToRectArea();
                 if (!TryInspectOpenedMapFrame(raEnd, onOpened, diagnostics))
                 {
-                    if (Bv.IsInMainUi(raEnd))
+                    if (Bv.IsInMainUi(raEnd) && !MapSettingsVisible(raEnd))
                     {
                         continue;
                     }
@@ -3294,14 +3306,37 @@ internal sealed class GeminiTpTask
         int checkDelayMs = Math.Max(BigMapOpenPaimonCheckDelayMs, swallowProbeMs);
         checkDelayMs = (int)Math.Clamp(totalDeadline - Environment.TickCount64, 0, checkDelayMs);
         await PreciseDelayHelper.DelayAsync(_runtime, checkDelayMs, _ct);
-        _ct.ThrowIfCancellationRequested();
-        using var frame = _runtime.CaptureToRectArea();
-        if (TryInspectOpenedMapFrame(frame, onOpened, diagnostics))
+        // 迟到的首帧可能仍有派蒙。再次按 M 会把正在打开的地图关掉。
+        // 只为这个分支增加观察时间，普通成功、已转场和快速开图沿用原流程。
+        long until = Math.Min(totalDeadline, Environment.TickCount64 + checkDelayMs);
+        bool sawMain = false;
+        while (true)
         {
-            return (true, false);
-        }
+            _ct.ThrowIfCancellationRequested();
+            if (Environment.TickCount64 >= totalDeadline) return (false, false);
+            using (var frame = _runtime.CaptureToRectArea())
+            {
+                if (TryInspectOpenedMapFrame(frame, onOpened, diagnostics))
+                {
+                    if (sawMain) diagnostics.RecordLateResponse(_logger);
+                    return (true, false);
+                }
 
-        return (false, !GeminiVision.HasPaimonMenuFast(frame));
+                bool paimon = GeminiVision.HasPaimonMenuFast(frame);
+                bool settings = MapSettingsVisible(frame);
+                diagnostics.ObserveProbe(paimon, settings);
+                if (!paimon || settings)
+                {
+                    if (sawMain) diagnostics.RecordLateResponse(_logger);
+                    return (false, true);
+                }
+                sawMain = true;
+            }
+
+            long remaining = until - Environment.TickCount64;
+            if (remaining <= 0) return (false, false);
+            await PreciseDelayHelper.DelayAsync(_runtime, (int)Math.Min(50L, remaining), _ct);
+        }
     }
 
     private async Task<bool> ConfirmBigMapStaysOpenAfterMultiPressAsync(
@@ -3477,11 +3512,23 @@ internal sealed class GeminiTpTask
             bool inBigMap;
             bool inMainUi;
             bool isLoading;
+            bool waitingForSlider;
             using (var ra = _runtime.CaptureToRectArea())
             {
                 inBigMap = InspectRetryMapFrame(ra);
                 inMainUi = !inBigMap && Bv.IsInMainUi(ra);
+                waitingForSlider = !inBigMap && !_settings.UseFastOpenMap && MapSettingsVisible(ra);
                 isLoading = !inBigMap && !inMainUi && TeleportLoadingDetector.IsLoadingScreen(ra.SrcMat, scale);
+            }
+
+            // 地图设置已经出现时，不进入主界面补按或未知界面清障分支。
+            if (waitingForSlider)
+            {
+                nonMainUiSinceTick = 0;
+                triedMapInUnknownUi = false;
+                int waitMs = (int)Math.Clamp(totalDeadline - Environment.TickCount64, 0L, 50L);
+                await PreciseDelayHelper.DelayAsync(_runtime, waitMs, _ct);
+                continue;
             }
 
             if (inBigMap)
@@ -3534,7 +3581,7 @@ internal sealed class GeminiTpTask
                         using (var raW = _runtime.CaptureToRectArea())
                         {
                             waitBigMap = InspectRetryMapFrame(raW);
-                            waitMainUi = !waitBigMap && GeminiVision.HasPaimonMenuFast(raW);
+                            waitMainUi = !waitBigMap && GeminiVision.HasPaimonMenuFast(raW) && !MapSettingsVisible(raW);
                         }
 
                         if (waitBigMap)
@@ -3590,18 +3637,26 @@ internal sealed class GeminiTpTask
 
                 PressOpenMap(diagnostics);
                 long unknownPollDeadline = Math.Min(Environment.TickCount64 + _delays.UnknownUiPollTimeoutMs, totalDeadline);
-                await PreciseDelayHelper.DelayAsync(_runtime,
-                    (int)Math.Clamp(unknownPollDeadline - Environment.TickCount64, 0, Math.Max(BigMapOpenPaimonCheckDelayMs, swallowProbeMs)), _ct);
+                // 从未知界面退回主界面也可能只看到上一帧派蒙，沿用同样的补按判断。
+                var (opened, _) = await ProbeBigMapAfterPressAsync(swallowProbeMs, onOpened, diagnostics, unknownPollDeadline);
+                if (opened)
+                {
+                    if (await TryConfirmBigMapOpenAsync(totalDeadline))
+                    {
+                        return;
+                    }
+                    continue;
+                }
 
                 while (Environment.TickCount64 < unknownPollDeadline)
                 {
                     _ct.ThrowIfCancellationRequested();
                     bool uBigMap;
-                    bool uMainUi;
+                    bool waitForMapOrMainUi;
                     using (var raU = _runtime.CaptureToRectArea())
                     {
                         uBigMap = InspectRetryMapFrame(raU);
-                        uMainUi = !uBigMap && Bv.IsInMainUi(raU);
+                        waitForMapOrMainUi = !uBigMap && (Bv.IsInMainUi(raU) || MapSettingsVisible(raU));
                     }
 
                     if (uBigMap)
@@ -3614,7 +3669,7 @@ internal sealed class GeminiTpTask
                         break;
                     }
 
-                    if (uMainUi)
+                    if (waitForMapOrMainUi)
                     {
                         nonMainUiSinceTick = 0;
                         triedMapInUnknownUi = false;
@@ -3632,11 +3687,13 @@ internal sealed class GeminiTpTask
                 }
 
                 bool checkBigMap;
-                bool checkMainUi;
+                bool skipEscape;
                 using (var raCheck = _runtime.CaptureToRectArea())
                 {
                     checkBigMap = InspectRetryMapFrame(raCheck);
-                    checkMainUi = !checkBigMap && Bv.IsInMainUi(raCheck);
+                    // 清障期间地图可能刚刚出现，按 Esc 前再核对当前帧。
+                    skipEscape = !checkBigMap && (Bv.IsInMainUi(raCheck)
+                        || (!_settings.UseFastOpenMap && MapSettingsVisible(raCheck)));
                 }
 
                 if (checkBigMap)
@@ -3649,7 +3706,7 @@ internal sealed class GeminiTpTask
                     continue;
                 }
 
-                if (checkMainUi)
+                if (skipEscape)
                 {
                     nonMainUiSinceTick = 0;
                     triedMapInUnknownUi = false;
@@ -3689,10 +3746,8 @@ internal sealed class GeminiTpTask
             throw new RetryException("重试快速开图超时，请检查按键绑定中「打开聊天框」和「打开地图」的设置是否与原神游戏一致！");
         }
 
-        _detailLogger?.LogDebug(
-            "[GeminiOpen] 重试开图持续尝试 {Ms:0}ms（按 M {PressCount} 次，清障 {EscCount} 次）仍未进入大地图",
-            sw.Elapsed.TotalMilliseconds, diagnostics.PressCount, escRecoveryCount);
-        throw new RetryException("重试传送连续尝试打开大地图超时，请检查按键绑定中「打开地图」按键设置是否和原神游戏中一致！");
+        diagnostics.LogOpenFailure(_logger, escRecoveryCount);
+        throw new RetryException("重试开图超时，详见 [GeminiOpen] 按键与画面记录。");
     }
 
     internal sealed class BigMapOpenDiagnostics(bool fastOpen)
@@ -3706,6 +3761,34 @@ internal sealed class GeminiTpTask
         public long LastPressTick { get; private set; }
         public int PressCount { get; private set; }
         public bool AcceptedFrame { get; set; }
+        private int _mainOnly, _settingsSeen, _other;
+        private bool _reportedLate;
+
+        // 只统计按下开图键后、尚未识别到滑块的探测帧。
+        public void ObserveProbe(bool paimon, bool settings)
+        {
+            if (settings) _settingsSeen++;
+            else if (paimon) _mainOnly++;
+            else _other++;
+        }
+
+        // 一次开图只记录首次迟到的画面变化。
+        public void RecordLateResponse(ILogger logger)
+        {
+            if (_reportedLate) return;
+            _reportedLate = true;
+            logger.LogDebug("[GeminiOpen] 首帧仍有派蒙，暂缓补按后界面变化，距上次按键 {Ms:0}ms",
+                Stopwatch.GetElapsedTime(LastPressTick).TotalMilliseconds);
+        }
+
+        // 正式构建关闭了逐帧调试日志，失败时仍保留一条摘要。
+        public void LogOpenFailure(ILogger logger, int escCount)
+        {
+            logger.LogWarning("[GeminiOpen] 开图未确认 pressRequests={PressRequests} mainOnlyProbes={MainOnly} " +
+                "settingsProbes={Settings} otherProbes={Other} sliderSeen={SliderSeen} escCount={EscCount}",
+                PressCount, _mainOnly, _settingsSeen, _other, _firstHitMs.HasValue, escCount);
+        }
+
         // 没有近期导航先验时，小地图定位器不会截图。仍需由开图首帧确认不是用户预开的地图。
         public bool OpenedForTask => _alreadyOpen == false && PressCount > 0;
         public bool NeedsConfirm => _sinceLastPressMs is double elapsedMs && NeedsMultiPressConfirm(PressCount, elapsedMs);
