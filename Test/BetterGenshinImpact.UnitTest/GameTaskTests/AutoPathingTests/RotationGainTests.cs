@@ -170,7 +170,7 @@ public class RotationGainTests : IDisposable
         using (var first = Session())
         {
             for (var i = 0; i < 7; i++)
-                first.Finish(i, Stable(i % 2 == 0 ? 1 : -1), true, .096, 0);
+                first.Finish(Stable(i % 2 == 0 ? 1 : -1), true);
         }
         using var second = Session();
         Assert.Equal(.095875, second.Model.Value, 9);
@@ -188,16 +188,16 @@ public class RotationGainTests : IDisposable
     public void RejectsInterruptedOrInvalidatedEvidenceAndCompetingSave()
     {
         using (var lost = Session(bound: () => false))
-            lost.Finish(1, Stable(), true, .096, 0);
-        using (var failed = Session()) failed.Finish(2, Stable(), false, .096, 0);
+            lost.Finish(Stable(), true);
+        using (var failed = Session()) failed.Finish(Stable(), false);
         using (var changed = Session(sameSettings: () => false))
-            changed.Finish(3, Stable(), true, .096, 0);
+            changed.Finish(Stable(), true);
         Assert.False(Directory.Exists(_path));
         using (var stale = Session())
         {
-            stale.Finish(1, Stable(), true, .096, 0);
+            stale.Finish(Stable(), true);
             using var newer = Session();
-            newer.Finish(1, Stable(-1), true, .096, 0);
+            newer.Finish(Stable(-1), true);
         }
         using var restored = Session();
         Assert.Single(restored.Model.Left);
@@ -225,8 +225,8 @@ public class RotationGainTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0, 60, 50)]
-    [InlineData(90, 232, 193)]
+    [InlineData(0, 312, 260)]
+    [InlineData(90, 312, 260)]
     public async Task LearnedGainDoesNotEnableForwardOrReplaceDelay(int threshold, int reference, int learned)
     {
         using var session = Session();
@@ -239,6 +239,108 @@ public class RotationGainTests : IDisposable
         Assert.Equal(learned, next.GetRotationDx(60, -30, .9f, 1));
         next.BeginRotationAttempt();
         Assert.Equal(60, next.GetRotationDx(60, -30, .9f, 1));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public async Task OnlyFirstInputUsesLearnedGain(int sign)
+    {
+        using var session = Session();
+        session.Model.Value = .100;
+        var turn = await Start(session, 0, new RunnerContext());
+        Assert.False(turn.KeepRequested);
+        Assert.Equal(1200 * sign, turn.GetRotationDx(600 * sign, -150 * sign, .9f, 1));
+        Assert.Equal(280 * sign, turn.GetRotationDx(480 * sign, -120 * sign, .9f, 1));
+        var small = await Start(session, 0, new RunnerContext());
+        Assert.Equal(300 * sign, small.GetRotationDx(60 * sign, -30 * sign, .9f, 1));
+        for (int i = 0; i < 2; i++) Assert.Equal(0, small.GetRotationDx(60 * sign, -30 * sign, .9f, 1));
+        Assert.Equal(232 * sign, small.GetRotationDx(60 * sign, -30 * sign, .9f, 1));
+    }
+
+    [Theory]
+    [InlineData(19.5, 1, true, 148)]
+    [InlineData(20, 1, false, 208)]
+    [InlineData(115, 1, false, 1198)]
+    [InlineData(116, 1, false, 400)]
+    [InlineData(116, 1, true, 1200)]
+    [InlineData(160, 1, true, 1200)]
+    [InlineData(160.5, 1, true, 400)]
+    [InlineData(30, 1.25, true, 290)]
+    public void BoundedFirstStepRequiresCalibratedRange(float angle, double dpi, bool stopped, int expected)
+    {
+        var rotation = new PathRotation();
+        Assert.Equal(expected, rotation.Next(60, -angle, dpi, .096, stopped));
+    }
+
+    [Theory]
+    [InlineData(0.2, 100, true)]
+    [InlineData(0.19, 90, false)]
+    [InlineData(0.9, 101, false)]
+    [InlineData(float.NaN, 10, false)]
+    public void RejectsWeakOrOldTurnReadings(float confidence, double age, bool expected)
+    {
+        Assert.Equal(expected, PathRotation.ValidFrame(30, confidence, age));
+        Assert.False(PathRotation.ValidFrame(float.NaN, confidence, age));
+    }
+
+    [Fact]
+    public void WalkingTurnsKeepSeparateHistoryAndNeverAssumeARelease()
+    {
+        using var session = Session();
+        session.Model.Value = .1;
+        var runner = new RunnerContext();
+        var walk = new WalkingRotation(session, runner);
+        int? Step(float target, float diff, double time)
+            => walk.Next(target, diff, .9f, -2 * diff, 1, 1920, 1080, time, 5, runner.SuspendVersion, true);
+        Assert.Equal(300, Step(359, -30, 0));
+        Assert.Null(Step(1, -30, 15));
+        Assert.Equal(0, Step(2, -30, 65));
+        Assert.Equal(0, Step(3, -30, 130));
+        Assert.Equal(232, Step(4, -30, 205));
+        Assert.Equal(-60, Step(4, 30, 270));
+        Assert.Equal(60, Step(4, -30, 340));
+        Assert.Null(Step(4, 2, 410));
+        Assert.Equal(-400, Step(4, 150, 470));
+        Assert.Empty(session.Model.Left);
+        Assert.Empty(session.Model.Right);
+    }
+
+    [Theory]
+    [InlineData("pause")]
+    [InlineData("focus")]
+    [InlineData("skill")]
+    [InlineData("jump")]
+    [InlineData("gap")]
+    [InlineData("position")]
+    [InlineData("confidence")]
+    [InlineData("viewport")]
+    public void WalkingDoesNotRepeatEstimateAfterInterruption(string reason)
+    {
+        var bound = true;
+        using var session = Session(bound: () => bound);
+        var runner = new RunnerContext();
+        var walk = new WalkingRotation(session, runner);
+        int? Step(double time, float confidence = .9f, bool valid = true, float target = 30)
+            => walk.Next(target, -30, confidence, 60, 1, 1920, 1080, time, 5, runner.SuspendVersion, valid);
+        Assert.Equal(312, Step(10));
+        switch (reason)
+        {
+            case "pause": runner.IsSuspend = true; Assert.Null(Step(80)); runner.IsSuspend = false; break;
+            case "focus": bound = false; Assert.Null(Step(80)); bound = true; break;
+            case "skill":
+                var channel = new SendInputChannel();
+                var watch = WaypointTransition.BeginHurryWatch(channel, null, walk);
+                channel.RecordSendAttempt();
+                WaypointTransition.EndHurryWatch(watch!.Value, channel, false, null, walk);
+                break;
+            case "jump": Assert.Equal(60, Step(80, target: 50)); break;
+            case "gap": Assert.Equal(60, Step(370)); break;
+            case "position": Assert.Null(Step(80, valid: false)); break;
+            case "confidence": Assert.Null(Step(80, confidence: .1f)); break;
+            case "viewport": session.InvalidateViewport(null, EventArgs.Empty); break;
+        }
+        Assert.Equal(60, Step(reason == "gap" ? 430 : 150));
     }
 
     [Fact]
@@ -313,10 +415,10 @@ public class RotationGainTests : IDisposable
         var channel = new SendInputChannel();
         // 只模拟尝试次数，窗口外的原行进指令不算作技能干扰。测试不发真实输入。
         channel.RecordSendAttempt();
-        var watch = transition.BeginHurryWatch(channel);
+        var watch = WaypointTransition.BeginHurryWatch(channel, transition, null);
         Assert.True(watch.HasValue);
         for (var i = 0; i < sends; i++) channel.RecordSendAttempt();
-        transition.EndHurryWatch(watch.Value, replaced ? new SendInputChannel() : channel, tookOver);
+        WaypointTransition.EndHurryWatch(watch.Value, replaced ? new SendInputChannel() : channel, tookOver, transition, null);
         channel.RecordSendAttempt();
         if (!stable) Settle();
         transition.FinishLearning(true, default);
@@ -328,10 +430,10 @@ public class RotationGainTests : IDisposable
     {
         using (var session = Session())
         {
-            session.Finish(1, Stable(), true, .096, 0);
+            session.Finish(Stable(), true);
             session.InvalidateViewport(null, EventArgs.Empty);
             Assert.False(session.Matches(1920, 1080, 1));
-            session.Finish(2, Stable(), true, .096, 0);
+            session.Finish(Stable(), true);
             Assert.Single(session.Model.Right);
         }
         Assert.False(Directory.Exists(_path));

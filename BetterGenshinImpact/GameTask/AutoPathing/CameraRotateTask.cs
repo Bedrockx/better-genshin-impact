@@ -22,10 +22,12 @@ public class CameraRotateTask(CancellationToken ct)
     public float RotateToApproach(float targetOrientation, ImageRegion imageRegion)
         => RotateToApproach(targetOrientation, imageRegion, null, 0, false);
 
-    internal float RotateWhileWalking(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition, double frameTime)
-        => RotateToApproach(targetOrientation, imageRegion, transition, frameTime, true);
+    internal float RotateWhileWalking(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition,
+        double frameTime, WalkingRotation? steering, int version, bool validPosition)
+        => RotateToApproach(targetOrientation, imageRegion, transition, frameTime, true, steering, version, validPosition);
 
-    private float RotateToApproach(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition, double frameTime, bool walking)
+    private float RotateToApproach(float targetOrientation, ImageRegion imageRegion, WaypointTransition? transition, double frameTime,
+        bool walking, WalkingRotation? steering = null, int version = default, bool validPosition = false)
     {
         var camera = CameraOrientation.Compute(imageRegion.SrcMat, out var confidence);
         var diff = GetRotationDifference(camera, targetOrientation);
@@ -33,10 +35,16 @@ public class CameraRotateTask(CancellationToken ct)
         // 大于 1080p 时，识别图可能经过缩放，按捕获层的原始尺寸核对环境。
         var capture = imageRegion.Prev as GameCaptureRegion ?? imageRegion;
         transition?.ObserveCamera(frameTime, camera, diff, confidence, walking, capture.Width, capture.Height, _dpi, ct);
-        if (diff == 0)
+        if (!walking && transition is { IsRunningTurn: true })
         {
-            return diff;
+            if (!PathRotation.ValidFrame(diff, confidence, RotationObservation.Now - frameTime))
+            {
+                transition.DiscardLearning("转向画面失效");
+                return float.NaN;
+            }
+            if (Math.Abs(diff) < 5) return diff;
         }
+        if (diff == 0 && steering == null) return diff;
 
         // 平滑的旋转视角
         // todo dpi 和分辨率都会影响转动速度
@@ -56,9 +64,21 @@ public class CameraRotateTask(CancellationToken ct)
 
         if (!walking && transition?.CanSendInput(ct) == false) return diff;
         var movement = -controlRatio * diff;
-        var dx = !walking && transition != null
-            ? transition.GetRotationDx(movement, diff, confidence, _dpi)
-            : (int)Math.Round(movement * _dpi);
+        int dx;
+        if (steering != null)
+        {
+            var step = steering.Next(targetOrientation, diff, confidence, movement, _dpi, capture.Width, capture.Height,
+                frameTime, RotationObservation.Now - frameTime, version, validPosition);
+            if (step == null) return diff;
+            dx = step.Value;
+        }
+        else
+        {
+            dx = !walking && transition != null
+                ? transition.GetRotationDx(movement, diff, confidence, _dpi)
+                : (int)Math.Round(movement * _dpi);
+        }
+        if (steering != null || transition is { IsRunningTurn: true }) ct.ThrowIfCancellationRequested();
         InputHub.Foreground.Mouse.MoveMouseBy(dx, 0);
         transition?.ObserveInput(dx, _dpi);
         return diff;
@@ -87,6 +107,7 @@ public class CameraRotateTask(CancellationToken ct)
         transition?.BeginRotationAttempt();
         bool isSuccessful = false;
         int count = 0;
+        var lastInvalid = false;
         while (!ct.IsCancellationRequested)
         {
             if (transition?.IsStale(ct) == true) return false;
@@ -95,6 +116,12 @@ public class CameraRotateTask(CancellationToken ct)
             if (screen == null) return false;
             var diff = RotateToApproach(targetOrientation, screen, transition, frameTime, false);
             if (transition?.IsStale(ct) == true) return false;
+            if (transition is { IsRunningTurn: true })
+            {
+                var invalid = !float.IsFinite(diff);
+                if (invalid && lastInvalid) return false;
+                lastInvalid = invalid;
+            }
             if (Math.Abs(diff) < maxDiff)
             {
                 isSuccessful = true;

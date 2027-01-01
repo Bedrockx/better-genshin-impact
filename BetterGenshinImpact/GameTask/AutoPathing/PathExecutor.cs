@@ -835,6 +835,11 @@ public partial class PathExecutor
         // 连续偏角>5°持续状态的起始时间（配合帧数下限使用，替代原纯帧计数）
         DateTime beyondAngleStartTime = DateTime.MinValue;
         var hurryOnState = new HurryOnState();
+        // 仅处理本次路线正常的地面行进。脱困、重试、方位点及特殊移动沿用原输入。
+        var steering = task != null && rotationLearning != null &&
+                       (waypoint.MoveMode == MoveModeEnum.Walk.Code || waypoint.MoveMode == MoveModeEnum.Run.Code ||
+                        waypoint.MoveMode == MoveModeEnum.Dash.Code)
+            ? new WalkingRotation(rotationLearning, RunnerContext.Instance) : null;
 
         // 赶路帧间隔：始终使用配置值（5-150 钳制），不依赖是否配置赶路角色（空选也可用）
         // 选瓦雷莎时钳制上限 50ms：夜魂疾冲的 E 窗口检测依赖高频帧，间隔再大也不生效
@@ -844,6 +849,7 @@ public partial class PathExecutor
         {
             if (!EnsureForward(transition))
             {
+                steering?.Interrupt();
                 await transition!.BeginAttemptAsync(ct);
                 continue;
             }
@@ -877,7 +883,11 @@ public partial class PathExecutor
             var distance = Navigation.GetDistance(waypoint, position);
             var validPosition = measured != default && measured == position && additionalTimeInMs == 0 &&
                                 double.IsFinite(distance) && distance <= 500;
-            if (!validPosition) transition?.DiscardLearning("定位异常");
+            if (!validPosition)
+            {
+                transition?.DiscardLearning("定位异常");
+                steering?.Interrupt();
+            }
             Debug.WriteLine($"接近目标点中，距离为{distance}");
             transition?.ObserveDistance(distance);
             if (distance < 4)
@@ -985,6 +995,7 @@ public partial class PathExecutor
                             Logger.LogWarning("疑似卡死，尝试脱离...");
 
                             transition?.DiscardLearning("脱困");
+                            steering?.Interrupt();
                             //调用脱困代码，由TrapEscaper接管移动
                             await _trapEscaper.RotateAndMove();
                             await _trapEscaper.MoveTo(waypoint);
@@ -1003,7 +1014,7 @@ public partial class PathExecutor
             // 旋转视角
             targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
             //执行旋转
-            var diff = _rotateTask.RotateWhileWalking(targetOrientation, screen, transition, frameTime);
+            var diff = _rotateTask.RotateWhileWalking(targetOrientation, screen, transition, frameTime, steering, frameVersion, validPosition);
             // 进入MoveTo超过2秒且至少5帧后才启用旋转纠正（绕过起步阶段的抖动）
             if ((DateTime.UtcNow - moveToStartTime).TotalSeconds > 2 && num >= 5)
             {
@@ -1026,6 +1037,7 @@ public partial class PathExecutor
                     && (DateTime.UtcNow - beyondAngleStartTime).TotalSeconds > 2)
                 {
                     transition?.DiscardLearning("纠偏");
+                    steering?.Interrupt();
                     transition?.RecordCorrection();
                     // 松W键，站定好转向，转完重新按下W继续走
                     ReleaseMovementForward(transition, "转向纠偏");
@@ -1039,9 +1051,10 @@ public partial class PathExecutor
             }
 
             // 赶路逻辑（使用角色技能加速赶路）
-            var watch = transition?.BeginHurryWatch(InputHub.Foreground);
+            var watch = WaypointTransition.BeginHurryWatch(InputHub.Foreground, transition, steering);
             var hurryOnResult = await TryHurryOnAsync(diff, waypoint, distance, screen, num, hurryOnState);
-            if (watch is { } before) transition!.EndHurryWatch(before, InputHub.Foreground, hurryOnResult);
+            if (watch is { } before)
+                WaypointTransition.EndHurryWatch(before, InputHub.Foreground, hurryOnResult, transition, steering);
             if (hurryOnResult)
             {
                 // continue 会跳过底部 await Delay(...)，
@@ -1124,6 +1137,7 @@ public partial class PathExecutor
                             await Delay(800, ct); // 总共1s
                         }
 
+                        steering?.Interrupt();
                         await UseElementalSkill();
                         _elementalSkillLastUseTime = DateTime.UtcNow;
                     }
@@ -1146,6 +1160,7 @@ public partial class PathExecutor
                 if ((DateTime.UtcNow - _useGadgetLastUseTime).TotalMilliseconds > PartyConfig.UseGadgetIntervalMs)
                 {
                     transition?.DiscardLearning("小道具");
+                    steering?.Interrupt();
                     InputHub.Foreground.SimulateAction(GIActions.QuickUseGadget);
                     _useGadgetLastUseTime = DateTime.UtcNow;
                 }

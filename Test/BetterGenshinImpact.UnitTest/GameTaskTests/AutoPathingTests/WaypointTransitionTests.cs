@@ -1183,6 +1183,15 @@ public class WaypointTransitionTests
     }
 
     [Fact]
+    public async Task ReleasingForwardDoesNotDisableCameraPrediction()
+    {
+        var transition = await FirstTurn(keep: false);
+        Assert.False(transition.KeepRequested);
+        Assert.Equal(-232, transition.GetRotationDx(-60, 30, .9f, 1));
+        Assert.Equal(-68, transition.GetRotationDx(-60, 30, .9f, 1));
+    }
+
+    [Fact]
     public async Task FirstThreeFramesDeductTheRoundedPreviousInputs()
     {
         var transition = await FirstTurn();
@@ -1209,7 +1218,11 @@ public class WaypointTransitionTests
     [Fact]
     public async Task UnreliableFramesAndNonRunningTransitionsKeepOriginalMovement()
     {
-        foreach (var transition in new[] { await FirstTurn(keep: false), await FirstTurn(abnormal: true),
+        var other = Sample(new FakeTimeProvider(), true, _ => false);
+        await other.AfterCheckAsync(true, AvatarSwitchInput.None, default);
+        other.RecordPosition(1, 2, 3, 4, false);
+        other.BeginRotationAttempt();
+        foreach (var transition in new[] { other, await FirstTurn(abnormal: true),
                      await FirstTurn(recovery: true), await FirstTurn(input: AvatarSwitchInput.Switch) })
             Assert.Equal(-60, transition.GetRotationDx(-60, 30, 0.9f, 1));
 

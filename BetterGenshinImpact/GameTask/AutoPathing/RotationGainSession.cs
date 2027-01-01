@@ -23,7 +23,7 @@ internal sealed class RotationGainSession : IDisposable
     private readonly Func<bool> _sameSettings;
     private readonly int _width, _height;
     private readonly double _dpi;
-    private int _accepted, _updates, _rejected;
+    private bool _hasSamples;
     private IGameWindow? _window;
     private volatile bool _viewportChanged;
 
@@ -42,8 +42,6 @@ internal sealed class RotationGainSession : IDisposable
         _path = Path.Combine(directory, profile + ".json");
         _original = Read();
         Model = Decode(_original, profile) ?? new RotationGain();
-        logger.LogDebug("[转向学习] 开始 环境={Profile} 已读取={Loaded} 比例={Gain:F8} 左={Left} 右={Right}",
-            profile, _original != null, Model.Value, Model.Left.Count, Model.Right.Count);
     }
 
     // 游戏内灵敏度只用来隔离环境，不从设置推断转角，也不保存账户、游戏路径或硬件标识。
@@ -110,24 +108,20 @@ internal sealed class RotationGainSession : IDisposable
 
     internal void InvalidateViewport(object? sender, EventArgs args) => _viewportChanged = true;
 
-    internal bool Matches(int width, int height, double dpi)
-        => !_viewportChanged && _width == width && _height == height && _dpi == dpi && _bound();
+    internal bool IsBound => _bound();
 
-    internal void Finish(int point, RotationObservation sample, bool valid, double applied, int changed)
+    internal bool MatchesViewport(int width, int height, double dpi)
+        => !_viewportChanged && _width == width && _height == height && _dpi == dpi;
+
+    internal bool Matches(int width, int height, double dpi)
+        => MatchesViewport(width, height, dpi) && IsBound;
+
+    internal void Finish(RotationObservation sample, bool valid)
     {
         if (!valid || _viewportChanged || !_bound()) sample.Reject("交接失效");
-        var before = Model.Value;
-        var result = sample.Status;
-        if (sample.Result is { } value)
-        {
-            _accepted++;
-            result = Model.Observe(value);
-            if (Model.Value != before) _updates++;
-        }
-        else _rejected++;
-        _logger.LogDebug("[转向学习] 点={Point} 结果={Result} 归一输入={Input:F3} 净角={Angle:F3} 样本={Sample} " +
-            "使用比例={Applied:F8} 改变量次数={Changed} 更新后={After:F8} 左={Left} 右={Right}",
-            point, result, sample.Input, sample.Net, sample.Result, applied, changed, Model.Value, Model.Left.Count, Model.Right.Count);
+        if (sample.Result is not { } value) return;
+        Model.Observe(value);
+        _hasSamples = true;
     }
 
     private string? Read()
@@ -148,10 +142,9 @@ internal sealed class RotationGainSession : IDisposable
 
     public void Dispose()
     {
-        var saved = false;
         try
         {
-            if (_accepted == 0 || _viewportChanged || !_sameSettings()) return;
+            if (!_hasSamples || _viewportChanged || !_sameSettings()) return;
             var directory = Path.GetDirectoryName(_path)!;
             Directory.CreateDirectory(directory);
             // 不抢写并行运行的另一份进度，旧文件完整保留到原子替换时。
@@ -163,7 +156,6 @@ internal sealed class RotationGainSession : IDisposable
             using (var writer = new StreamWriter(stream))
                 writer.Write(JsonConvert.SerializeObject(new Saved(Path.GetFileNameWithoutExtension(_path), Model)));
             File.Move(temporary, _path, true);
-            saved = true;
         }
         catch (Exception e)
         {
@@ -172,8 +164,6 @@ internal sealed class RotationGainSession : IDisposable
         finally
         {
             if (_window != null) _window.ViewportChanged -= InvalidateViewport;
-            _logger.LogDebug("[转向学习] 结束 采纳={Accepted} 拒绝={Rejected} 更新={Updates} 比例={Gain:F8} 保存={Saved}",
-                _accepted, _rejected, _updates, Model.Value, saved);
         }
     }
 }

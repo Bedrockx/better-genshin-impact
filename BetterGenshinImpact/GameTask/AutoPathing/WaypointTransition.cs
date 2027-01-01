@@ -57,18 +57,11 @@ internal sealed class WaypointTransition(bool enabled, (long Timestamp, int Susp
     private bool _completed;
 
     internal bool RecoveryObserved { get; set; }
-    internal bool CanAccelerateRotation => KeepRequested && _frames == 1 && !_abnormalPosition &&
-                                           !_interrupted && !_invalidated && _success == true && _input == AvatarSwitchInput.None &&
-                                           !RecoveryObserved && !runner.IsSuspend && runner.SuspendVersion == release.SuspendVersion;
-
-    private int _rotationAttempts, _rotationFrames;
-    private float _initialDifference;
-    private double _previousMove, _earlierMove;
-    private bool _predictionDisabled;
-
+    internal bool IsRunningTurn => runningPair;
+    private int _rotationAttempts;
+    private PathRotation _rotation;
     private RotationObservation? _sample;
-    private double _gain = RotationGain.Default;
-    private int _changed;
+    private double? _gain;
     private double _walkingDistance = double.NaN;
 
     internal void BeginRotationAttempt()
@@ -86,7 +79,8 @@ internal sealed class WaypointTransition(bool enabled, (long Timestamp, int Susp
     internal void DiscardLearning(string reason)
     {
         _sample?.Reject(reason);
-        _gain = RotationGain.Default;
+        _gain = null;
+        _rotation.Disable();
     }
 
     internal void ObserveCamera(double time, float camera, float difference, float confidence, bool walking,
@@ -111,63 +105,21 @@ internal sealed class WaypointTransition(bool enabled, (long Timestamp, int Susp
     internal void FinishLearning(bool validArrival, CancellationToken ct)
     {
         if (_sample == null) return;
-        learning?.Finish(index, _sample, !ct.IsCancellationRequested && validArrival && ValidTurn,
-            _gain, _changed);
+        learning?.Finish(_sample, !ct.IsCancellationRequested && validArrival && ValidTurn);
         _sample = null;
     }
 
-    private int Adjusted(int dx, int reference)
-    {
-        if (dx != reference) _changed++;
-        return dx;
-    }
-
-    // 只在换点初转的首次尝试中预测。切人、恢复或定位异常后沿用普通转向。
+    // 只在正常换点的首次尝试中预测。切人、恢复或定位异常后沿用普通转向。
     internal int GetRotationDx(double original, float difference, float confidence, double dpi)
     {
-        var scale = _gain / RotationGain.Default;
-        if (!CanAccelerateRotation)
-        {
-            var raw = (int)Math.Round(original * dpi);
-            // 未启用保持前进时只修正原来的比例，仍然松键、逐帧反馈，不启用预测。
-            if (KeepRequested || scale == 1 || !ValidTurn || _rotationFrames >= 12 || _predictionDisabled)
-                return raw;
-            if (++_rotationFrames == 1) _initialDifference = difference;
-            if (_initialDifference * difference <= 0 || !(confidence >= 0.2f)) _predictionDisabled = true;
-            if (_predictionDisabled || Math.Abs(difference) < 5) return raw;
-            return Adjusted((int)Math.Round(original / scale * dpi), raw);
-        }
-        if (_rotationAttempts != 1 || _rotationFrames >= 12 || _predictionDisabled)
-            return (int)Math.Round(original * dpi);
-
-        if (++_rotationFrames == 1) _initialDifference = difference;
-        var angle = Math.Abs(difference);
-        if (angle < 5) return (int)Math.Round(original * dpi);
-        if (!(confidence >= 0.2) || !(_initialDifference * difference > 0) || !(dpi > 0))
-        {
-            _predictionDisabled = true;
-            return (int)Math.Round(original * dpi);
-        }
-
-        // 上两次移动的效果可能尚未全部显示。按实际取整的输入估算尚未反映的角度。
-        var pending = 0.070 * _previousMove + 0.022 * _earlierMove;
-        var limit = Math.Abs(_initialDifference) >= 90 ? 400.0 : 250.0;
-        // 比例只转换一次单位，原来的两笔未显权重和每笔上限不变。
-        int Request(double factor)
-        {
-            var request = Math.Clamp(8 * (angle - 1.0 - pending * factor) / factor, 0, limit);
-            if (_rotationFrames <= 3)
-                request = Math.Min(request, Math.Max(0, 10.0 * Math.Abs(_initialDifference) / factor - _previousMove - _earlierMove));
-            return (int)Math.Round(Math.CopySign(request, original) * dpi);
-        }
-        var dx = Request(scale);
-        if (scale != 1) dx = Adjusted(dx, Request(1));
-        (_earlierMove, _previousMove) = (_previousMove, Math.Abs((double)dx) / dpi);
-        return dx;
+        if (!ValidTurn || !float.IsFinite(confidence) || confidence < 0.2f)
+            _rotation.Disable();
+        return _rotation.Next(original, difference, dpi, _gain, stopped: !Holding);
     }
 
     private bool OptimizeWait => enabled && ordinaryPair;
-    internal bool Guarded => OptimizeWait || KeepRequested;
+    // 运行中的换点即使选择松键，也必须检查预测输入时的窗口和暂停状态。
+    internal bool Guarded => OptimizeWait || runningPair;
     internal bool KeepRequested => keepForwardAngle > 0 && runningPair;
     internal bool Holding => _forwardInput != null;
     internal bool GuardCapture => Holding || _emptyFrames != 0;
@@ -191,18 +143,15 @@ internal sealed class WaypointTransition(bool enabled, (long Timestamp, int Susp
         string route, int segment, int index, Waypoint? current, Waypoint next, int keepForwardAngle = 0,
         IReadOnlyList<Waypoint>? waypoints = null, RotationGainSession? learning = null)
     {
-#if !DEBUG
-        if (!optimize && keepForwardAngle <= 0 && learning == null) return null;
-#endif
         if (retry || release.Timestamp == 0 || current == null || !IsOrdinary(current)) return null;
 
         var runningPair = CanKeepForwardAt(current, next);
         var ordinaryPair = IsOrdinary(next);
         var checkAngle = keepForwardAngle > 0 && runningPair;
         if (!runningPair) learning = null;
-        if (!ordinaryPair && !checkAngle && learning == null) return null;
+        if (!ordinaryPair && !runningPair) return null;
 #if !DEBUG
-        if (!optimize && !checkAngle && learning == null) return null;
+        if (!optimize && !runningPair) return null;
 #else
         // 对照组也记录同一点的路线转角。
         checkAngle = true;
@@ -402,19 +351,26 @@ internal sealed class WaypointTransition(bool enabled, (long Timestamp, int Susp
     }
 
     // 选中赶路角色时也可能只检查距离或冷却。只看该次赶路调用是否接管移动或实际尝试发送输入。
-    internal (SendInputChannel Channel, long Version)? BeginHurryWatch(IInputChannel input)
+    internal static (SendInputChannel Channel, long Version)? BeginHurryWatch(IInputChannel input,
+        WaypointTransition? transition, WalkingRotation? steering)
     {
-        if (_sample == null || (!_sample.Pending && _sample.Result == null)) return null;
+        var sample = transition?._sample;
+        if (steering == null && (sample == null || (!sample.Pending && sample.Result == null))) return null;
         if (input is SendInputChannel channel) return (channel, channel.SendVersion);
-        _sample.Reject("输入通道失效");
+        sample?.Reject("输入通道失效");
+        steering?.Interrupt();
         return null;
     }
 
-    internal void EndHurryWatch((SendInputChannel Channel, long Version) start, IInputChannel input, bool tookOver)
+    internal static void EndHurryWatch((SendInputChannel Channel, long Version) start, IInputChannel input, bool tookOver,
+        WaypointTransition? transition, WalkingRotation? steering)
     {
         // 切人或放技能后仍可能返回 false。已判稳、尚未到点的样本也要撤销。
         if (tookOver || !ReferenceEquals(start.Channel, input) || start.Channel.SendVersion != start.Version)
-            _sample?.Reject("赶路动作");
+        {
+            transition?._sample?.Reject("赶路动作");
+            steering?.Interrupt();
+        }
     }
 
     [Conditional("DEBUG")]
@@ -538,7 +494,7 @@ internal sealed class WaypointTransition(bool enabled, (long Timestamp, int Susp
         if (beforeMs == 0) return;
 
         var start = clock.GetTimestamp();
-        if (Guarded)
+        if (OptimizeWait || KeepRequested)
             await Task.Delay(TimeSpan.FromMilliseconds(beforeMs), clock, ct);
         else
             await originalDelay(beforeMs, ct);
