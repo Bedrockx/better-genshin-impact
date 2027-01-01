@@ -1262,8 +1262,6 @@
   "跳过执行配置": "Skip Execution Settings",
   "跳过指定时间内完成的调度器任务（js等未抛出异常则算成功，路径追踪任务，走完最后路径才算成功）的配置": "Settings for skipping Scheduler tasks completed within a given time. JS and similar tasks count as success if they throw no exception. Path tracking counts as success only after the last path is finished",
   "跳过部分准备流程（例如传送回七天神像）。": "Skip some preparation steps (e.g. teleporting back to a Statue of The Seven).",
-  "跳飞/跳跃赶路间隔，闲云实际使用一半值": "Jump-fly / jump interval. Xianyun uses half this value",
-  "跳飞/跳跃间隔（秒）": "Jump-Fly / Jump Interval (s)",
   "跳飞前额外冲刺次数": "Extra Sprints Before Jump-Fly",
   "跳飞启用距离": "Jump-Fly Enable Distance",
   "软件UI语言": "App Language",

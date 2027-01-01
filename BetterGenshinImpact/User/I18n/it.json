@@ -1262,8 +1262,6 @@
   "跳过执行配置": "Configurazione salto esecuzione",
   "跳过指定时间内完成的调度器任务（js等未抛出异常则算成功，路径追踪任务，走完最后路径才算成功）的配置": "Configurazione per saltare le attività dello Scheduler completate entro il tempo specificato (JS ecc. contano come successo se non lanciano eccezioni; le attività di tracciamento percorso solo se completano l'ultimo tratto)",
   "跳过部分准备流程（例如传送回七天神像）。": "Salta parte del processo di preparazione (ad esempio il teletrasporto a una Statua dei Sette).",
-  "跳飞/跳跃赶路间隔，闲云实际使用一半值": "Intervallo volo in tuffo/salto nello spostamento rapido; Xianyun usa in pratica la metà",
-  "跳飞/跳跃间隔（秒）": "Intervallo volo in tuffo/salto (s)",
   "跳飞前额外冲刺次数": "Scatti extra prima del volo in tuffo",
   "跳飞启用距离": "Distanza attivazione volo in tuffo",
   "软件UI语言": "Lingua interfaccia software",
