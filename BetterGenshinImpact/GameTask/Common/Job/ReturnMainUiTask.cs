@@ -1,11 +1,9 @@
-using BetterGenshinImpact.Core.Input;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.BgiVision;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using Vanara.PInvoke;
-using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.Common.Job;
 
@@ -13,9 +11,11 @@ public class ReturnMainUiTask
 {
     public string Name => "返回主界面";
 
-    public async Task Start(CancellationToken ct)
+    public Task Start(CancellationToken ct) => Start(ct, JobUiContext.Default);
+
+    internal async Task Start(CancellationToken ct, JobUiContext ui)
     {
-        using var initialCapture = CaptureToRectArea();
+        using var initialCapture = ui.CaptureToRectArea();
         if (Bv.IsInMainUi(initialCapture))
         {
             return;
@@ -23,20 +23,20 @@ public class ReturnMainUiTask
 
         for (var i = 0; i < 8; i++)
         {
-            InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-            await Delay(900, ct);
+            ui.PressKey(User32.VK.VK_ESCAPE);
+            await ui.Delay(900, ct);
 
-            var region = CaptureToRectArea();
+            var region = ui.CaptureToRectArea();
 
             try
             {
-                var exitDoor = region.Find(ElementRecognition.Get("BtnExitDoor", region));
+                using var exitDoor = region.Find(ElementRecognition.Get("BtnExitDoor", region));
                 if (exitDoor.IsExist())
                 {
-                    exitDoor.Click();
-                    await Delay(5000, ct);
+                    await ui.ClickRegionAsync(exitDoor, ct);
+                    await ui.Delay(5000, ct);
                     region.Dispose();
-                    region = CaptureToRectArea();
+                    region = ui.CaptureToRectArea();
                 }
 
                 if (Bv.IsInMainUi(region))
@@ -49,9 +49,9 @@ public class ReturnMainUiTask
                 region.Dispose();
             }
         }
-        await Delay(500, ct);
-        InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_RETURN);
-        await Delay(500, ct);
-        InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+        await ui.Delay(500, ct);
+        ui.PressKey(User32.VK.VK_RETURN);
+        await ui.Delay(500, ct);
+        ui.PressKey(User32.VK.VK_ESCAPE);
     }
 }

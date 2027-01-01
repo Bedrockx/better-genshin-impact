@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
-using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using Microsoft.Extensions.Logging;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
@@ -17,37 +17,33 @@ public class BlessingOfTheWelkinMoonTask
 {
     public string Name => "自动点击空月祝福";
 
-    public async Task Start(CancellationToken ct)
+    public Task Start(CancellationToken ct) => Start(ct, JobUiContext.Default);
+
+    internal async Task<bool> Start(CancellationToken ct, JobUiContext ui)
     {
+        bool handled = false;
         try
         {
-            var t = ServerTimeHelper.GetServerTimeNow().AddMinutes(5);
+            var t = ui.ServerTime.AddMinutes(5);
             if (t.Hour == 4 && t.Minute < 10)
             {
-                using var ra = CaptureToRectArea();
-                if (Bv.IsInBlessingOfTheWelkinMoon(ra) || ra.Find(ElementRecognition.Get("Primogem", ra)).IsExist())
+                using var ra = ui.CaptureToRectArea();
+                if (HasReward(ra))
                 {
                     Logger.LogInformation("检测到空月祝福界面，自动点击");
-                    GameCaptureRegion.GameRegion1080PPosMove(100, 100);
+                    handled = true;
                     for (int i = 0, j = 0; i < 20 && j < 3; ++i)
                     {
                         if (j == 0)
                         {
                             // 双击快速跳过
-                            GameCaptureRegion.GameRegion1080PPosClick(100, 100);
-                            await Task.Delay(100, ct);
-                            GameCaptureRegion.GameRegion1080PPosClick(100, 100);
+                            await ui.DoubleClick1080PAsync(100, 100, i == 0, ct);
                         }
-                        await Delay(500, ct);
-                        using var ra2 = CaptureToRectArea();
-                        if (Bv.IsInBlessingOfTheWelkinMoon(ra2))
+                        await ui.Delay(500, ct);
+                        using var ra2 = ui.CaptureToRectArea();
+                        if (HasReward(ra2))
                         {
-                            // 仍在空月祝福界面
-                            j = 0;
-                        }
-                        else if (ra2.Find(ElementRecognition.Get("Primogem", ra2)).IsExist())
-                        {
-                            // 仍在原石界面
+                            // 仍在空月祝福或原石界面
                             j = 0;
                         }
                         else
@@ -60,9 +56,18 @@ public class BlessingOfTheWelkinMoonTask
                 }
             }
         }
-        catch (Exception e)
+        catch (Exception e) when (ReferenceEquals(ui, JobUiContext.Default)
+                                  || e is not OperationCanceledException and not NormalEndException and not RetryException)
         {
             Logger.LogError("月卡判断异常：" + e.Message);
         }
+        return handled;
+    }
+
+    private static bool HasReward(ImageRegion frame)
+    {
+        if (Bv.IsInBlessingOfTheWelkinMoon(frame)) return true;
+        using var primogem = frame.Find(ElementRecognition.Get("Primogem", frame));
+        return primogem.IsExist();
     }
 }

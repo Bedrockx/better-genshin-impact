@@ -2,6 +2,7 @@
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
+      xmlns:behavior="clr-namespace:BetterGenshinImpact.View.Behavior"
       xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
       xmlns:emoji="clr-namespace:Emoji.Wpf;assembly=Emoji.Wpf"
       xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -1336,6 +1337,132 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  Text="{i18n:T 使用哈基米传送}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 按预计耗时自动选择切区、缩放和拖图方案}"
+                                  TextWrapping="Wrap" />
+                    <ui:ToggleSwitch Grid.Row="0"
+                                     Grid.RowSpan="2"
+                                     Grid.Column="1"
+                                     Margin="0,0,36,0"
+                                     IsChecked="{Binding Config.TpConfig.UseGeminiTeleport, Mode=TwoWay}" />
+                </Grid>
+                <ui:CardExpander Margin="16,0,52,8"
+                                 ContentPadding="16,12"
+                                 Icon="{ui:SymbolIcon Settings24}"
+                                 Visibility="{Binding Config.TpConfig.UseGeminiTeleport, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <ui:CardExpander.Header>
+                        <ui:TextBlock Text="{i18n:T 哈基米传送参数}" TextWrapping="Wrap" />
+                    </ui:CardExpander.Header>
+                    <StackPanel>
+                        <StackPanel.Resources>
+                            <Style x:Key="GeminiHint" TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap" />
+                                <Setter Property="Foreground" Value="{ui:ThemeResource TextFillColorTertiaryBrush}" />
+                            </Style>
+                        </StackPanel.Resources>
+
+                        <DockPanel>
+                            <ui:ToggleSwitch DockPanel.Dock="Right"
+                                             Margin="12,0,0,0"
+                                             AutomationProperties.Name="{i18n:T 优先使用传送点网络定位}"
+                                             IsChecked="{Binding Config.TpConfig.Gemini.UseLandmarkPositioning, Mode=TwoWay}" />
+                            <StackPanel>
+                                <ui:TextBlock Text="{i18n:T 优先使用传送点网络定位}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}"
+                                           Text="{i18n:T 仅影响哈基米传送。关闭或定位失败时，使用哈基米自带的定位方式。}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,12,0,0">
+                            <ComboBox DockPanel.Dock="Right" Margin="12,0,0,0" MinWidth="126"
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{i18n:T 自适应学习强度}"
+                                      SelectedIndex="{Binding Config.TpConfig.Gemini.LearningLevel, Mode=TwoWay}">
+                                <ComboBoxItem Content="Low" />
+                                <ComboBoxItem Content="Medium" />
+                                <ComboBoxItem Content="High" />
+                                <ComboBoxItem Content="XHigh" />
+                                <ComboBoxItem Content="Max" />
+                                <ComboBoxItem Content="Persistent" />
+                                <ComboBoxItem Content="Off" />
+                            </ComboBox>
+                            <StackPanel>
+                                <ui:TextBlock Text="{i18n:T 自适应学习强度}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 档位越高，试调越频繁；Off 关闭学习。日常推荐 Medium。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T Off 保留已有数据，停止试调和记录。所有操作间隔按倍率执行，落地轮询使用固定间隔。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 在 1920×1080、识别倍率为 1 时，可自动调节滑块拖动间隔和提瓦特普通锚点直点的按住时间。开启传送点网络定位后，还可调节提瓦特长拖的按下前后等待和步间。其他操作按下方倍率执行。}" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 还会学习切区、缩放、拖图、定位、列表选点和落地耗时，以及滚轮步幅、滑块偏差和拖图误差。}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,12,0,0">
+                            <ui:TextBox DockPanel.Dock="Right" Width="126" Margin="12,0,0,0"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.Name="{i18n:T 传送操作间隔倍率}"
+                                        Text="{Binding Config.TpConfig.Gemini.InputIntervalText, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}" />
+                            <StackPanel>
+                                <ui:TextBlock Text="{i18n:T 传送操作间隔倍率}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 默认 1 倍对应原 0.2 倍，5 倍对应原 1 倍。拖图步间单独按 2 毫秒乘倍率计算，自动学习时从 2 毫秒起步。}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,12,0,0">
+                            <ui:ToggleSwitch DockPanel.Dock="Right"
+                                             Margin="12,0,0,0"
+                                             AutomationProperties.Name="{i18n:T 允许拖图时鼠标移出游戏窗口}"
+                                             IsChecked="{Binding Config.TpConfig.Gemini.AllowDragOutsideWindow, Mode=TwoWay}" />
+                            <StackPanel>
+                                <ui:TextBlock Text="{i18n:T 允许拖图时鼠标移出游戏窗口}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 窗口模式下可减少拖动次数，鼠标限于当前显示器。}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Margin="0,12,0,0">
+                            <ui:ToggleSwitch DockPanel.Dock="Right"
+                                             Margin="12,0,0,0"
+                                             AutomationProperties.Name="{i18n:T 记录传送耗时摘要}"
+                                             IsChecked="{Binding Config.TpConfig.Gemini.DebugProbeMode, Mode=TwoWay}" />
+                            <StackPanel>
+                                <ui:TextBlock Text="{i18n:T 记录传送耗时摘要}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource GeminiHint}" Text="{i18n:T 在调试日志中输出带有 [GeminiProbe] 标记的耗时和路径摘要。}" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <ui:Button Margin="0,16,0,4"
+                                   HorizontalAlignment="Left"
+                                   Command="{Binding ClearGeminiLearningCommand}">
+                            <TextBlock Text="{i18n:T 仅清除学习数据}" TextWrapping="Wrap" />
+                        </ui:Button>
+                        <TextBlock Style="{StaticResource GeminiHint}"
+                                   Text="{i18n:T 从下一次传送开始重新学习，保留当前档位和个人设置。}" />
+                        <TextBlock Margin="0,12,0,0" Style="{StaticResource GeminiHint}"
+                                   Visibility="{Binding Config.TpConfig.Gemini.HasLegacyOverrides, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                   Text="{i18n:T 旧版缩放、滚轮、识别延时或开图设置仍在生效。恢复默认参数可清除这些限制。}" />
+                        <ui:Button Margin="0,12,0,4"
+                                   HorizontalAlignment="Left"
+                                   Command="{Binding ResetGeminiTeleportCommand}"
+                                   Icon="{ui:SymbolIcon ArrowReset24}">
+                            <TextBlock Text="{i18n:T 恢复哈基米默认参数}" TextWrapping="Wrap" />
+                        </ui:Button>
+                        <TextBlock Style="{StaticResource GeminiHint}"
+                                   Text="{i18n:T 同时清除自适应学习数据。哈基米传送开关和通用设置保持不变。}" />
+                    </StackPanel>
+                </ui:CardExpander>
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
                                   Text="{i18n:T 地图移动过程中是否缩放地图}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1375,6 +1502,15 @@
                                      IsChecked="{Binding Config.TpConfig.MapDragUseRelativeMove, Mode=TwoWay}" />
                 </Grid>
                 <Grid Margin="16">
+                    <Grid.Style>
+                        <Style TargetType="Grid">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Config.TpConfig.UseGeminiTeleport}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Grid.Style>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />

@@ -667,6 +667,14 @@ public partial class PathExecutor
         Logger.LogInformation("血量恢复完成。【设置】-【七天神像设置】可以修改回血相关配置。");
     }
 
+    internal static (bool OpenMap, bool CheckRewards) GetDispatchMapPlan(
+        bool useGeminiTeleport, bool fetchingDispatch, string? country)
+    {
+        bool checkRewards = !fetchingDispatch && !string.IsNullOrEmpty(country) && country != "无";
+        // 常规传送沿用预开图。哈基米需要在主界面并行读取小地图，仅在确实检查派遣时才提前开图。
+        return (!useGeminiTeleport || checkRewards, checkRewards);
+    }
+
     /// <summary>
     /// 尝试自动领取派遣奖励，
     /// </summary>
@@ -684,12 +692,18 @@ public partial class PathExecutor
             return false;
         }
 
-        //打开大地图操作
+        var config = TaskContext.Instance().Config;
+        string adventurersGuildCountry = config.OtherConfig.AutoFetchDispatchAdventurersGuildCountry;
+        var plan = GetDispatchMapPlan(config.TpConfig.UseGeminiTeleport,
+            RunnerContext.Instance.isAutoFetchDispatch, adventurersGuildCountry);
+        if (!plan.OpenMap)
+        {
+            return false;
+        }
+
         await tpTask.OpenBigMapUi();
         bool changeBigMap = false;
-        string adventurersGuildCountry =
-            TaskContext.Instance().Config.OtherConfig.AutoFetchDispatchAdventurersGuildCountry;
-        if (!RunnerContext.Instance.isAutoFetchDispatch && adventurersGuildCountry != "无" && !string.IsNullOrEmpty(adventurersGuildCountry))
+        if (plan.CheckRewards && !RunnerContext.Instance.isAutoFetchDispatch)
         {
             using var ra1 = CaptureToRectArea();
             var textRect = new Rect(60, 20, 160, 260);
