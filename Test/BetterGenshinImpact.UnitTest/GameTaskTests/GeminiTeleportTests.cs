@@ -246,6 +246,45 @@ public class GeminiTeleportTests
         Assert.Equal((open, check), PathExecutor.GetDispatchMapPlan(useGemini, fetching, country));
     }
 
+    // 补按后 480 ms 才看到滑块，也可能只是地图短暂闪过。快速开图保留原来的时间阈值。
+    [Theory]
+    [InlineData(1, 280, false, false)]
+    [InlineData(2, 280, false, true)]
+    [InlineData(2, 420, false, true)]
+    [InlineData(2, 480, false, true)]
+    [InlineData(2, 419, true, true)]
+    [InlineData(2, 420, true, false)]
+    public void RepeatedOpenWaitsForStableMap(int presses, int elapsedMs, bool fastOpen, bool expected)
+    {
+        Assert.Equal(expected, GeminiTpTask.NeedsMultiPressConfirm(presses, elapsedMs, fastOpen));
+    }
+
+    // 按键后的探测帧看到了设置按钮，接下来几帧只识别出派蒙，不能立刻再按 M。
+    [Fact]
+    public void BriefSettingsHitSurvivesMissingFramesUntilRenderTimeout()
+    {
+        var open = new GeminiTpTask.BigMapOpenDiagnostics(false);
+        open.RecordPress(0);
+        open.ObserveProbe(paimon: true, settings: true, nowMs: 280);
+        Assert.True(open.WaitingForSlider(false, 310, 1350));
+        Assert.True(open.WaitingForSlider(false, 500, 1350));
+        Assert.False(open.WaitingForSlider(false, 1630, 1350));
+    }
+
+    // 重试循环中也能首次识别到设置按钮，下一次按键不能继承这次的等待状态。
+    [Fact]
+    public void MapSettingsGuardIsScopedToTheCurrentPress()
+    {
+        var open = new GeminiTpTask.BigMapOpenDiagnostics(false);
+        open.RecordPress(0);
+        open.ObserveProbe(paimon: true, settings: false, nowMs: 280);
+        Assert.False(open.WaitingForSlider(false, 310, 1350));
+        Assert.True(open.WaitingForSlider(true, 350, 1350));
+        Assert.True(open.WaitingForSlider(false, 500, 1350));
+        open.RecordPress(1);
+        Assert.False(open.WaitingForSlider(false, 560, 1350));
+    }
+
     [Theory]
     [InlineData(false, false, false, nameof(GeminiTpTask.InitialMapState.Closed), 0)]
     [InlineData(true, true, false, nameof(GeminiTpTask.InitialMapState.Ready), 0)]
