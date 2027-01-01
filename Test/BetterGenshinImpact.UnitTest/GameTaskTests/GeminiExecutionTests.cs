@@ -406,6 +406,143 @@ public class GeminiExecutionTests
     }
 
     [Theory]
+    [InlineData(568, .085, 1, 566)]
+    [InlineData(569, .085, 1, 567)]
+    [InlineData(569, .055, 2, 566)]
+    [InlineData(570, .085, 2, 565)]
+    [InlineData(576, .175, 2, 566)]
+    public async Task SliderOvershootUsesActualZoomAndLearnsOnlyPreWheelError(int y, double step, int count, int finalY)
+    {
+        var tp = new TpConfig();
+        tp.Gemini.Geometry = new() { WheelStep = step, SliderBias = .04 };
+        var settings = new GeminiTeleportSettings(tp);
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default, settings);
+        var miss = new MapZoomExecutor.SliderOvershoot(2, 4.4, 4.36, Zoom(y), 4.45, Zoom(y));
+        int calls = 0;
+        Task<double> Scroll(double from, int notches)
+        {
+            calls++;
+            Assert.Equal(miss.Observed, from);
+            Assert.True(from > miss.Target);
+            Assert.Equal(count, notches);
+            return Task.FromResult(Zoom(finalY));
+        }
+
+        double result = await MapZoomExecutor.ExecuteZoomAsync(miss.From, miss.Target, .05, miss.Limit,
+            settings.Costs(GeminiDelayProfile.Default, 1), false, c, Scroll, (from, purpose) =>
+            {
+                Assert.Equal(ZoomPurpose.Planned, purpose);
+                return MapZoomExecutor.CorrectSliderOvershootAsync(miss, .15, settings, Scroll, c, default);
+            });
+        Assert.Equal(1, calls);
+        Assert.Equal(Zoom(finalY), result);
+        Assert.Null(c.SampleSummary());
+        Assert.Null(c.WheelSummary());
+        Assert.Equal(.04, tp.Gemini.Geometry.SliderBias);
+        c.Publish(tp.Gemini, settings.ResetVersion);
+        double expected = .4 * .04 + .6 * Math.Min(.18, Zoom(y) - 4.36);
+        Assert.Equal(expected, new GeminiTeleportSettings(tp).Geometry.SliderBias, 8);
+        Assert.Equal(step, tp.Gemini.Geometry.WheelStep);
+        Assert.Equal(new GeminiLearningState(), tp.Gemini.Learning);
+    }
+
+    [Theory]
+    [InlineData(2, 4.48, 4.45, false, 1.1)]
+    [InlineData(2, 4.51, 4.45, true, .1)]
+    [InlineData(2, 4.751, 4.45, true, 1.1)]
+    [InlineData(2, 4.45, 4.45, true, 1.1)]
+    [InlineData(2, 4.48, 4.39, true, 1.1)]
+    [InlineData(4.55, 4.48, 4.45, true, 1.1)]
+    [InlineData(4.41, 4.6, 4.45, true, 1.1)]
+    [InlineData(2, double.NaN, 4.45, true, 1.1)]
+    public async Task SliderWithoutCorrectableOvershootCannotScroll(double from, double observed,
+        double limit, bool enabled, double maxDelta)
+    {
+        var tp = new TpConfig { Gemini = new() { EnableWheelZoom = enabled, WheelZoomMaxDelta = maxDelta } };
+        var miss = new MapZoomExecutor.SliderOvershoot(from, 4.4, 4.4, observed, limit, observed);
+        await Assert.ThrowsAsync<RetryException>(() => MapZoomExecutor.CorrectSliderOvershootAsync(
+            miss, .15, new(tp), (_, _) => throw new InvalidOperationException("不应补滚"), null, default));
+    }
+
+    [Theory]
+    [InlineData(4.451)]
+    [InlineData(4.24)]
+    [InlineData(double.NaN)]
+    [InlineData(0)]
+    public async Task SliderCorrectionRechecksLimitAndToleranceOnce(double after)
+    {
+        var tp = new TpConfig();
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        int calls = 0;
+        await Assert.ThrowsAsync<RetryException>(() => MapZoomExecutor.CorrectSliderOvershootAsync(
+            new(5.6, 4.4, 4.4, 4.47, 4.45, 4.47), .15, new(tp), (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(after);
+            }, c, default));
+        Assert.Equal(1, calls);
+        c.Publish(tp.Gemini, 0);
+        Assert.Equal(GeminiGeometry.Default, tp.Gemini.Geometry);
+    }
+
+    [Theory]
+    [InlineData("失读")]
+    [InlineData("读数不一致")]
+    [InlineData("补读")]
+    [InlineData("恢复")]
+    [InlineData("整次重试")]
+    [InlineData("中断")]
+    [InlineData("重置")]
+    [InlineData("关闭")]
+    [InlineData("后续失败")]
+    public async Task UntrustedOrAbortedSliderCorrectionDoesNotPublishBias(string reason)
+    {
+        var tp = new TpConfig();
+        if (reason == "关闭") tp.Gemini.LearningLevel = GeminiLearning.OffLevel;
+        var settings = new GeminiTeleportSettings(tp);
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default, settings, retry: reason == "整次重试");
+        double? stable = reason switch { "失读" => null, "读数不一致" => 4.51, _ => 4.48 };
+        double result = await MapZoomExecutor.CorrectSliderOvershootAsync(
+            new(5.7, 4.4, 4.4, 4.48, 4.45, stable), .15, settings, (_, _) =>
+            {
+                if (reason == "补读") c.NoteZoomReadRetry();
+                return Task.FromResult(4.39);
+            }, reason == "恢复" ? null : c, default);
+        Assert.Equal(4.39, result);
+        if (reason == "中断") c.Interrupt();
+        if (reason == "重置") tp.Gemini.ResetLearning();
+        if (reason == "后续失败") c.AbortAttempt(tp.Gemini, settings.ResetVersion);
+        else c.Publish(tp.Gemini, settings.ResetVersion);
+        Assert.Equal(0, tp.Gemini.Geometry.SliderBias);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellingSliderCorrectionCannotAuthorizeClickOrLearning(bool before)
+    {
+        using var cts = new CancellationTokenSource();
+        if (before) cts.Cancel();
+        var tp = new TpConfig();
+        var c = new TeleportCostCalibration();
+        c.BeginAttempt(GeminiDelayProfile.Default);
+        int calls = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MapZoomExecutor.CorrectSliderOvershootAsync(
+            new(2, 4.4, 4.4, 4.48, 4.45, 4.48), .15, new(tp), (_, _) =>
+            {
+                calls++;
+                cts.Cancel();
+                return Task.FromResult(4.4);
+            }, c, cts.Token));
+        Assert.Equal(before ? 0 : 1, calls);
+        c.Publish(tp.Gemini, 0);
+        Assert.Equal(0, tp.Gemini.Geometry.SliderBias);
+    }
+
+    [Theory]
     [InlineData(3, 4.3, 4.25, 4.35, true, .06)]
     [InlineData(3, 4.3, 4.25, 3, false, 0)]
     [InlineData(3, 4.3, 4.25, 2.95, false, 0)]

@@ -70,11 +70,11 @@ internal sealed class MapZoomExecutor
         }
 
         if (purpose == ZoomPurpose.Recovery) _runtime.InvalidateTiming();
+        Func<double, int, Task<double>> wheel = (from, count) => AdjustByWheelAsync(from, targetZoom, measureZoom, probe, count);
         return await ExecuteZoomAsync(currentZoom, targetZoom, _tpConfig.PrecisionThreshold, maxAllowedZoom,
-            _settings.Costs(_delays, 1), moveCursorToCenterAfter, _runtime.Calibration,
-            (from, count) => AdjustByWheelAsync(from, targetZoom, measureZoom, probe, count),
+            _settings.Costs(_delays, 1), moveCursorToCenterAfter, _runtime.Calibration, wheel,
             (from, source) => AdjustBySliderAsync(from, targetZoom, source, probe, moveCursorToCenterAfter,
-                maxAllowedZoom, isUndergroundDarkened),
+                maxAllowedZoom, isUndergroundDarkened, wheel),
             5d * _runtime.SystemInfo.ZoomOutMax1080PRatio / (_tpConfig.ZoomEndY - _tpConfig.ZoomStartY), purpose);
     }
 
@@ -204,7 +204,8 @@ internal sealed class MapZoomExecutor
         TeleportProbeSession? probe = null,
         bool moveCursorToCenterAfter = true,
         double? maxAllowedZoom = null,
-        bool isUndergroundDarkened = false)
+        bool isUndergroundDarkened = false,
+        Func<double, int, Task<double>>? wheel = null)
     {
         if (currentZoom is not (>= 1.0d and <= 6.0d))
         {
@@ -273,7 +274,7 @@ internal sealed class MapZoomExecutor
 
             _runtime.DragTiming?.Invalidate();
             // 超时边缘补采一帧，避免画布刚好晚几毫秒完成渲染时把已到位的结果误判成失败重试。
-            double? fallbackZoom = TryReadZoomAfterTimeout(moveCursorOffSlider: !moveCursorToCenterAfter);
+            double? fallbackZoom = TryReadZoomAfterTimeout(!moveCursorToCenterAfter, ref movedOffSlider);
             if (IsZoomAtTarget(fallbackZoom, targetZoom, targetTolerance, maxAllowedZoom))
             {
                 _runtime.ActionTiming?.Invalidate();
@@ -292,6 +293,16 @@ internal sealed class MapZoomExecutor
                 continue;
             }
 
+            if (wheel is not null && maxAllowedZoom is double limit && fallbackZoom is double near && near > limit)
+            {
+                bool firstPlanned = purpose == ZoomPurpose.Planned && attempt == 0 && !movedOffSlider
+                    && hasSampleBefore && !sampleIsFlat && !isUndergroundDarkened;
+                var miss = new SliderOvershoot(currentZoom, targetZoom, aimedZoom, near, limit, sampledZoom);
+                probe?.RecordZoom("slider");
+                return await CorrectSliderOvershootAsync(miss, targetTolerance, _settings, wheel,
+                    firstPlanned ? _runtime.Calibration : null, _ct);
+            }
+
             _detailLogger?.LogDebug("[GeminiZoom] 滑块缩放停稳或到位确认超时 target={Target:0.00} actual={Actual:0.00}",
                 targetZoom, fallbackZoom ?? sampledZoom);
             throw new RetryException("滑块缩放后的地图画布未能确认停稳或到位");
@@ -301,11 +312,45 @@ internal sealed class MapZoomExecutor
         return afterZoom;
     }
 
+    internal readonly record struct SliderOvershoot(double From, double Target, double Aimed, double Observed,
+        double Limit, double? Stable);
+
+    // 用超时补读的实际档位向内补滚一次。直接调用滚轮执行器，避免失败后再次转滑块。
+    internal static async Task<double> CorrectSliderOvershootAsync(SliderOvershoot miss, double tolerance,
+        GeminiTeleportSettings settings, Func<double, int, Task<double>> wheel,
+        TeleportCostCalibration? calibration, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        double delta = miss.Observed - miss.Target;
+        if (!settings.EnableWheelZoom || miss.Observed is not (>= 1 and <= 6)
+            || !(miss.Target <= miss.Limit && miss.Limit < miss.Observed)
+            || delta > Math.Min(.35, settings.WheelZoomMaxDelta) + 1e-9
+            || Math.Abs(miss.Observed - miss.From) <= .08 || !MovedToward(miss.From, miss.Observed, miss.Target))
+            throw new RetryException("滑块缩放后的地图画布未能确认停稳或到位");
+
+        double step = settings.Geometry.WheelStep;
+        int count = miss.Observed - step > miss.Limit || delta > 1.5 * step ? 2 : 1;
+        double corrected = await wheel(miss.Observed, count);
+        ct.ThrowIfCancellationRequested();
+        if (!IsZoomAtTarget(corrected, miss.Target, tolerance, miss.Limit))
+            throw new RetryException("滑块超限后补滚仍未到位，重新定位");
+
+        // 只学习首拖在补滚前的偏差。停稳帧与补读必须指向同一手柄位置，补救不计时、不标定滚轮。
+        if (calibration is { ZoomReadRetries: 0 } && miss.Stable == miss.Observed)
+            RecordSliderBias(calibration, miss.Target, miss.Aimed, miss.Observed);
+        return corrected;
+    }
+
     internal static void RecordSettledSlider(TeleportCostCalibration calibration, ZoomPurpose purpose,
         double from, double target, double aimed, double actual, double elapsedMs, bool returnCursor, bool standardTiming = true)
     {
         if (purpose != ZoomPurpose.Planned || !MovedToward(from, actual, target)) return;
         if (standardTiming) calibration.RecordSlider(elapsedMs, returnCursor, Math.Abs(from - target));
+        RecordSliderBias(calibration, target, aimed, actual);
+    }
+
+    private static void RecordSliderBias(TeleportCostCalibration calibration, double target, double aimed, double actual)
+    {
         if (target is not (> 1.15 and < 5.85) || aimed is not (> 1.15 and < 5.85) || actual is not (> 1.15 and < 5.85))
             return;
 
@@ -432,7 +477,7 @@ internal sealed class MapZoomExecutor
            && Math.Abs(measuredZoom.Value - targetZoom) <= tolerance
            && (maxAllowedZoom is null || measuredZoom.Value <= maxAllowedZoom.Value);
 
-    private double? TryReadZoomAfterTimeout(bool moveCursorOffSlider)
+    private double? TryReadZoomAfterTimeout(bool moveCursorOffSlider, ref bool movedOffSlider)
     {
         _ct.ThrowIfCancellationRequested();
         try
@@ -458,6 +503,7 @@ internal sealed class MapZoomExecutor
 
         try
         {
+            movedOffSlider = true;
             MoveTo1080P(960, 540);
             using var retryFrame = _runtime.CaptureToRectArea();
             return _measureFrameZoom(retryFrame);
