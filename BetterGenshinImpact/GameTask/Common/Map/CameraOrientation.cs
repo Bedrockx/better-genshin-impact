@@ -20,9 +20,12 @@ public class CameraOrientation
     /// <param name="mat">完整游戏截图彩色</param>
     /// <returns>角度</returns>
     public static float Compute(Mat mat)
+        => Compute(mat, out _);
+
+    internal static float Compute(Mat mat, out float confidence)
     {
         using var mimiMap = new Mat(mat, MapAssets.Get(mat.Width, mat.Height).MimiMapRect);
-        return ComputeMiniMap(mimiMap);
+        return ComputeMiniMap(mimiMap, out confidence);
     }
 
     /// <summary>
@@ -31,8 +34,12 @@ public class CameraOrientation
     /// <param name="mat">小地图彩色图</param>
     /// <returns>角度</returns>
     public static float ComputeMiniMap(Mat mat)
+        => ComputeMiniMap(mat, out _);
+
+    private static float ComputeMiniMap(Mat mat, out float rawConfidence)
     {
        var (angle, confidence)  = _coV2.PredictRotationWithConfidence(mat);
+       rawConfidence = confidence;
        if (confidence < 0.2)
        {
            Debug.WriteLine($"置信度过低, {confidence}<0.2, 不可靠视角 {angle}");

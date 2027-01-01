@@ -73,14 +73,7 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     
     public override Point2f GetMiniMapPosition(Mat colorMiniMapMat)
     {
-        var result= new MatchResult();
-        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
-        using (miniMap)
-        using (mask)
-        {
-            GlobalMatch(miniMap, mask, ref result);
-            return UpdateResult(result, 2);
-        }
+        return UpdateResult(MatchMiniMap(colorMiniMapMat, -1, -1), 2);
     }
 
     /// <summary>
@@ -101,13 +94,22 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         {
             return GetMiniMapPosition(colorMiniMapMat);
         }
+        return UpdateResult(MatchMiniMap(colorMiniMapMat, prevX, prevY), rank);
+    }
+
+    // 只做匹配。换点期间的候选帧可能失效，采纳之前不改变上一层和匹配中心。
+    internal MatchResult MatchMiniMap(Mat colorMiniMapMat, float prevX, float prevY)
+    {
         var curResult = new MatchResult();
         var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
         using (miniMap)
         using (mask)
         {
-            LocalMatch(miniMap, mask, ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(prevX, prevY))!.Value, ref curResult);
-            return UpdateResult(curResult, rank);
+            if (prevX <= 0 || prevY <= 0)
+                GlobalMatch(miniMap, mask, ref curResult);
+            else
+                LocalMatch(miniMap, mask, ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(prevX, prevY))!.Value, ref curResult);
+            return curResult;
         }
     }
     

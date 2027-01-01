@@ -30,6 +30,10 @@ public class GraphicsCapture(bool captureHdr = false) : IGameCapture
 
     // HDR相关
     private bool _isHdrEnabled = captureHdr;
+
+    // HDR 初始化失败可能回退到 SDR，分别保留请求值与实际值。
+    public bool HdrRequested { get; } = captureHdr;
+    public bool IsHdrEnabled => _isHdrEnabled;
     private DirectXPixelFormat _pixelFormat;
     private Texture2D? _hdrOutputTexture;
     private ComputeShader? _hdrComputeShader;

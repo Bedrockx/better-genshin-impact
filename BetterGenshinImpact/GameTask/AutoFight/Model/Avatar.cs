@@ -31,6 +31,13 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 
+internal enum AvatarSwitchInput
+{
+    None,
+    Switch,
+    Resend
+}
+
 /// <summary>
 /// 队伍内的角色
 /// </summary>
@@ -141,9 +148,13 @@ public class Avatar
     /// <param name="ct"></param>
     /// <returns></returns>
     public static void ThrowWhenDefeated(ImageRegion region, CancellationToken ct)
+        => ThrowWhenDefeated(region, ct, null);
+
+    private static void ThrowWhenDefeated(ImageRegion region, CancellationToken ct, Func<bool>? beforeAction)
     {
         if (Bv.IsInRevivePrompt(region))
         {
+            if (beforeAction?.Invoke() == false) return;
             Logger.LogWarning("检测到复苏界面，存在角色被击败，前往七天神像复活");
             // 先打开地图
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE); // NOTE: 此处按下Esc是为了关闭复苏界面，无需改键
@@ -154,6 +165,7 @@ public class Avatar
         {
             if (AutoFightTask.FightWaypoint is not null)
             {
+                if (beforeAction?.Invoke() == false) return;
                 // 二次确认：延迟 800ms 后重新截屏，避免同帧误判
                 Sleep(800, ct);
                 using var ra = CaptureToRectArea();
@@ -322,10 +334,18 @@ public class Avatar
     /// <param name="tryTimes"></param>
     /// <param name="needLog"></param>
     /// <returns></returns>
-    public bool TrySwitch(int tryTimes = 4)
+    public bool TrySwitch(int tryTimes = 4) => TrySwitch(tryTimes, out _);
+
+    // 仅报告本次调用的发键情况，不能用当前角色或上一次切人目标推断。
+    internal bool TrySwitch(int tryTimes, out AvatarSwitchInput input, Func<bool>? canSwitch = null,
+        Func<bool>? beforeAction = null, Func<ImageRegion?>? capture = null)
     {
+        input = AvatarSwitchInput.None;
         var context = new AvatarActiveCheckContext();
-        var shouldResendSwitchAction = CombatScenes.UpdateTrySwitchTarget(Index);
+        // 换点时先只读判断。若下落和切人之间发生暂停，恢复后仍要保留补发机会。
+        var shouldResendSwitchAction = canSwitch == null
+            ? CombatScenes.UpdateTrySwitchTarget(Index)
+            : CombatScenes.HasTrySwitchTargetChanged(Index);
         for (var i = 0; i < tryTimes; i++)
         {
             if (Ct is { IsCancellationRequested: true })
@@ -333,15 +353,20 @@ public class Avatar
                 return false;
             }
 
-            using var region = CaptureToRectArea();
-            ThrowWhenDefeated(region, Ct);
+            using var region = capture == null ? CaptureToRectArea() : capture();
+            if (region == null) return false;
+            ThrowWhenDefeated(region, Ct, beforeAction);
 
-            if (CombatScenes.GetActiveAvatarIndex(region, context) == Index)
+            var active = CombatScenes.GetActiveAvatarIndex(region, context) == Index;
+            // 换点识别期间若有暂停或失焦，不消费补发状态，也不按旧画面切人。
+            if (canSwitch?.Invoke() == false) return false;
+            if (active)
             {
                 // 目标变化且本次尚未实际发送切换按键时补发，避免识别假阳性。
                 if (shouldResendSwitchAction)
                 {
-                    SimulateSwitchAction(Index);
+                    if (!SimulateSwitchAction(Index, canSwitch, beforeAction)) return false;
+                    input = AvatarSwitchInput.Resend;
                 }
                 return true;
             }
@@ -361,7 +386,8 @@ public class Avatar
                 }
             }
 
-            SimulateSwitchAction(Index);
+            if (!SimulateSwitchAction(Index, canSwitch, beforeAction)) return false;
+            input = AvatarSwitchInput.Switch;
             shouldResendSwitchAction = false;
 
             Sleep(250, Ct);
@@ -372,9 +398,11 @@ public class Avatar
         return false;
     }
 
-    private void SimulateSwitchAction(int index)
+    private bool SimulateSwitchAction(int index, Func<bool>? canSwitch = null, Func<bool>? beforeAction = null)
     {
+        if (beforeAction?.Invoke() == false) return false;
         InputHub.Foreground.SimulateAction(GIActions.Drop); //反正会重试就不等落地了
+        if (canSwitch?.Invoke() == false) return false;
         switch (index)
         {
             case 1:
@@ -393,8 +421,11 @@ public class Avatar
                 InputHub.Foreground.SimulateAction(GIActions.SwitchMember5);
                 break;
             default:
-                break;
+                return canSwitch == null;
         }
+
+        if (canSwitch != null) CombatScenes.UpdateTrySwitchTarget(index);
+        return true;
     }
 
     /// <summary>

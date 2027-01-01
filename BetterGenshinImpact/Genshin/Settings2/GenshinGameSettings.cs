@@ -320,9 +320,12 @@ public class GenshinGameSettings
     public int GlobalPerfSettingVersion { get; set; } // 全局性能设置版本
 
 
-    public static string? GetStrFromRegistry()
+    public static string? GetStrFromRegistry() => GetStrFromRegistry(GenshinRegistryType.Auto);
+
+    // 绑定已有窗口时由调用方指定区服，避免双开时自动选择了另一端。
+    internal static string? GetStrFromRegistry(GenshinRegistryType type)
     {
-        if (GenshinRegistry.GetRegistryKey() is not { } hk)
+        if (GenshinRegistry.GetRegistryKey(type) is not { } hk)
         {
             return null;
         }

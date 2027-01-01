@@ -484,6 +484,65 @@
                                           SelectedItem="{Binding PathingConfig.TravelMode}" />
                             </Grid>
 
+                            <Grid Margin="16,0,16,10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBlock Grid.Row="0"
+                                              Grid.Column="0"
+                                              FontTypography="Body"
+                                              Text="{i18n:T 优化路段切换}"
+                                              TextWrapping="Wrap" />
+                                <ui:TextBlock Grid.Row="1"
+                                              Grid.Column="0"
+                                              Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                              Text="{i18n:T 连续途经点之间，无需切换行走角色时跳过等待，切换时利用等待时间定位。}"
+                                              TextWrapping="Wrap" />
+                                <ui:ToggleSwitch Grid.Row="0"
+                                                 Grid.RowSpan="2"
+                                                 Grid.Column="1"
+                                                 IsChecked="{Binding PathingConfig.OptimizeWaypointSwitch, Mode=TwoWay}" />
+                            </Grid>
+
+                            <Grid Margin="16,0,16,10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBlock Grid.Row="0"
+                                              Grid.Column="0"
+                                              FontTypography="Body"
+                                              Text="{i18n:T 换点时保持 W 的角度上限（°）}"
+                                              TextWrapping="Wrap" />
+                                <ui:TextBlock Grid.Row="1"
+                                              Grid.Column="0"
+                                              Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                              Text="{i18n:T 填 0 关闭。经过无动作的普通途经点，前后两段均为奔跑或持续冲刺，且路线转角和视角与目标方向的夹角都小于设定值时，才保持按住前进键。}"
+                                              TextWrapping="Wrap" />
+                                <ui:NumberBox Grid.Row="0"
+                                              Grid.RowSpan="2"
+                                              Grid.Column="1"
+                                              Width="120"
+                                              VerticalAlignment="Center"
+                                              AcceptsExpression="False"
+                                              Maximum="180"
+                                              MaxDecimalPlaces="0"
+                                              Minimum="0"
+                                              SmallChange="1"
+                                              SpinButtonPlacementMode="Hidden"
+                                              ValidationMode="InvalidInputOverwritten"
+                                              Value="{Binding PathingConfig.KeepForwardAngle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+
                             <!-- 赶路启用距离 -->
                             <Grid Margin="16,0,16,10">
                                 <Grid.RowDefinitions>
