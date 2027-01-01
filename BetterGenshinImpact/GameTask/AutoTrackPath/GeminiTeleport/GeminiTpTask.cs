@@ -3103,8 +3103,9 @@ internal sealed class GeminiTpTask
         }
     }
 
-    internal static bool NeedsMultiPressConfirm(int pressCount, double elapsedSinceLastPressMs) =>
-        pressCount >= 2 && elapsedSinceLastPressMs < MultiPressCleanOpenMinElapsedMs;
+    // 普通开图补按后可能先收到上次按键的画面，不能只靠耗时判断地图已经稳定。
+    internal static bool NeedsMultiPressConfirm(int pressCount, double elapsedSinceLastPressMs, bool fastOpen) =>
+        pressCount >= 2 && (!fastOpen || elapsedSinceLastPressMs < MultiPressCleanOpenMinElapsedMs);
 
     private void PressOpenMap(BigMapOpenDiagnostics diagnostics)
     {
@@ -3177,7 +3178,8 @@ internal sealed class GeminiTpTask
 
         async Task<bool> ConfirmOpenedMapIfNeededAsync() =>
             !diagnostics.NeedsConfirm || await diagnostics.TimeConfirmationAsync(
-                () => ConfirmBigMapStaysOpenAfterMultiPressAsync(confirmWindowMs, diagnostics, onOpened: onOpened));
+                () => ConfirmBigMapStaysOpenAfterMultiPressAsync(
+                    confirmWindowMs, renderToleranceMs, diagnostics, onOpened: onOpened));
 
         if (_settings.UseFastOpenMap)
         {
@@ -3324,7 +3326,7 @@ internal sealed class GeminiTpTask
 
                 bool paimon = GeminiVision.HasPaimonMenuFast(frame);
                 bool settings = MapSettingsVisible(frame);
-                diagnostics.ObserveProbe(paimon, settings);
+                diagnostics.ObserveProbe(paimon, settings, Environment.TickCount64);
                 if (!paimon || settings)
                 {
                     if (sawMain) diagnostics.RecordLateResponse(_logger);
@@ -3340,12 +3342,13 @@ internal sealed class GeminiTpTask
     }
 
     private async Task<bool> ConfirmBigMapStaysOpenAfterMultiPressAsync(
-        int confirmWindowMs, BigMapOpenDiagnostics diagnostics,
+        int confirmWindowMs, int renderWaitMs, BigMapOpenDiagnostics diagnostics,
         long deadlineTick = long.MaxValue, Action<ImageRegion, double?>? onOpened = null)
     {
         const int pollMs = 25;
         long? confirmDeadline = Environment.TickCount64 + confirmWindowMs;
         long recoveryDeadline = 0;
+        bool waitingForSlider = false;
         while (true)
         {
             _ct.ThrowIfCancellationRequested();
@@ -3384,11 +3387,23 @@ internal sealed class GeminiTpTask
 
             if (recoveryDeadline == 0)
             {
-                _logger.LogWarning("大地图可能已关闭，重新打开");
+                _logger.LogDebug("确认开图时缩放滑块消失，等待画面恢复");
                 recoveryDeadline = now + 400;
             }
 
-            if (now >= recoveryDeadline || Bv.IsInMainUi(ra))
+            // 补按后滑块可能先闪一下。看到设置按钮时，只延长一次恢复窗口，避免反复续期。
+            if (!waitingForSlider && !_settings.UseFastOpenMap &&
+                diagnostics.WaitingForSlider(MapSettingsVisible(ra), now, renderWaitMs))
+            {
+                waitingForSlider = true;
+                recoveryDeadline = Math.Max(recoveryDeadline, now + renderWaitMs);
+            }
+
+            if (now >= recoveryDeadline && waitingForSlider && MapSettingsVisible(ra))
+            {
+                throw new RetryException("大地图已打开，但等待缩放滑块超时");
+            }
+            if (now >= recoveryDeadline || (!waitingForSlider && Bv.IsInMainUi(ra)))
             {
                 return false;
             }
@@ -3491,10 +3506,15 @@ internal sealed class GeminiTpTask
 
         bool InspectRetryMapFrame(ImageRegion frame) => TryInspectOpenedMapFrame(frame, onOpened, diagnostics);
 
+        // 同一次按键后，设置按钮偶尔漏识别一两帧时仍要给滑块留出渲染时间。
+        bool WaitingForSlider(ImageRegion frame) => !_settings.UseFastOpenMap &&
+            diagnostics.WaitingForSlider(MapSettingsVisible(frame), Environment.TickCount64, renderWaitMs);
+
         async Task<bool> TryConfirmBigMapOpenAsync(long confirmationDeadline)
         {
             if (diagnostics.NeedsConfirm && !await diagnostics.TimeConfirmationAsync(
-                    () => ConfirmBigMapStaysOpenAfterMultiPressAsync(confirmWindowMs, diagnostics, confirmationDeadline, onOpened)))
+                    () => ConfirmBigMapStaysOpenAfterMultiPressAsync(
+                        confirmWindowMs, renderWaitMs, diagnostics, confirmationDeadline, onOpened)))
             {
                 nonMainUiSinceTick = 0;
                 triedMapInUnknownUi = false;
@@ -3517,7 +3537,7 @@ internal sealed class GeminiTpTask
             {
                 inBigMap = InspectRetryMapFrame(ra);
                 inMainUi = !inBigMap && Bv.IsInMainUi(ra);
-                waitingForSlider = !inBigMap && !_settings.UseFastOpenMap && MapSettingsVisible(ra);
+                waitingForSlider = !inBigMap && WaitingForSlider(ra);
                 isLoading = !inBigMap && !inMainUi && TeleportLoadingDetector.IsLoadingScreen(ra.SrcMat, scale);
             }
 
@@ -3581,7 +3601,7 @@ internal sealed class GeminiTpTask
                         using (var raW = _runtime.CaptureToRectArea())
                         {
                             waitBigMap = InspectRetryMapFrame(raW);
-                            waitMainUi = !waitBigMap && GeminiVision.HasPaimonMenuFast(raW) && !MapSettingsVisible(raW);
+                            waitMainUi = !waitBigMap && !WaitingForSlider(raW) && GeminiVision.HasPaimonMenuFast(raW);
                         }
 
                         if (waitBigMap)
@@ -3656,7 +3676,7 @@ internal sealed class GeminiTpTask
                     using (var raU = _runtime.CaptureToRectArea())
                     {
                         uBigMap = InspectRetryMapFrame(raU);
-                        waitForMapOrMainUi = !uBigMap && (Bv.IsInMainUi(raU) || MapSettingsVisible(raU));
+                        waitForMapOrMainUi = !uBigMap && (WaitingForSlider(raU) || Bv.IsInMainUi(raU));
                     }
 
                     if (uBigMap)
@@ -3692,8 +3712,7 @@ internal sealed class GeminiTpTask
                 {
                     checkBigMap = InspectRetryMapFrame(raCheck);
                     // 清障期间地图可能刚刚出现，按 Esc 前再核对当前帧。
-                    skipEscape = !checkBigMap && (Bv.IsInMainUi(raCheck)
-                        || (!_settings.UseFastOpenMap && MapSettingsVisible(raCheck)));
+                    skipEscape = !checkBigMap && (WaitingForSlider(raCheck) || Bv.IsInMainUi(raCheck));
                 }
 
                 if (checkBigMap)
@@ -3757,6 +3776,8 @@ internal sealed class GeminiTpTask
         private double? _firstHitMs;
         private double? _confirmMs;
         private double? _sinceLastPressMs;
+        // 与重试截止时间统一使用 TickCount64，和记录按键耗时的 Stopwatch 分开。
+        private long? _settingsSeenAtMs;
 
         public long LastPressTick { get; private set; }
         public int PressCount { get; private set; }
@@ -3765,11 +3786,22 @@ internal sealed class GeminiTpTask
         private bool _reportedLate;
 
         // 只统计按下开图键后、尚未识别到滑块的探测帧。
-        public void ObserveProbe(bool paimon, bool settings)
+        public void ObserveProbe(bool paimon, bool settings, long nowMs)
         {
-            if (settings) _settingsSeen++;
+            if (settings)
+            {
+                _settingsSeen++;
+                _settingsSeenAtMs = nowMs;
+            }
             else if (paimon) _mainOnly++;
             else _other++;
+        }
+
+        // 以最后一次看到设置按钮为准。漏识别时不续期，也不延长本轮开图的总时限。
+        public bool WaitingForSlider(bool settingsVisible, long nowMs, int renderWaitMs)
+        {
+            if (settingsVisible) _settingsSeenAtMs = nowMs;
+            return _settingsSeenAtMs is long seen && nowMs - seen < renderWaitMs;
         }
 
         // 一次开图只记录首次迟到的画面变化。
@@ -3791,12 +3823,14 @@ internal sealed class GeminiTpTask
 
         // 没有近期导航先验时，小地图定位器不会截图。仍需由开图首帧确认不是用户预开的地图。
         public bool OpenedForTask => _alreadyOpen == false && PressCount > 0;
-        public bool NeedsConfirm => _sinceLastPressMs is double elapsedMs && NeedsMultiPressConfirm(PressCount, elapsedMs);
+        public bool NeedsConfirm => _sinceLastPressMs is double elapsedMs &&
+                                    NeedsMultiPressConfirm(PressCount, elapsedMs, fastOpen);
 
         public void InspectInitialFrame(bool inBigMap) => _alreadyOpen ??= inBigMap;
 
         public void RecordPress(long tick)
         {
+            _settingsSeenAtMs = null;
             LastPressTick = tick;
             PressCount++;
         }
